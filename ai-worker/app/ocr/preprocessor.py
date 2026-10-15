@@ -17,6 +17,7 @@ def prepare_plate_crop(
     bbox: BoundingBox,
     min_width: int = 24,
     min_height: int = 8,
+    padding_pct: float = 0.0,
 ) -> Optional[np.ndarray]:
     """
     Extract safely bounded submatrix from decoded full video frame.
@@ -26,6 +27,7 @@ def prepare_plate_crop(
         bbox: BoundingBox of localized plate
         min_width: Minimum allowable width in pixels
         min_height: Minimum allowable height in pixels
+        padding_pct: Configurable margin expansion as a percentage of box dimensions (e.g. 0.05 for 5%)
 
     Returns:
         Cropped BGR numpy array, or None if invalid or out of bounds.
@@ -37,7 +39,21 @@ def prepare_plate_crop(
     if frame_w <= 0 or frame_h <= 0:
         return None
 
-    clipped = bbox.clip(frame_w, frame_h)
+    # Apply padding expansion if requested
+    if padding_pct > 0.0:
+        box_w = max(0, bbox.x2 - bbox.x1)
+        box_h = max(0, bbox.y2 - bbox.y1)
+        pad_x = int(round(box_w * padding_pct))
+        pad_y = int(round(box_h * padding_pct))
+        target_x1 = max(0, bbox.x1 - pad_x)
+        target_y1 = max(0, bbox.y1 - pad_y)
+        target_x2 = min(frame_w, bbox.x2 + pad_x)
+        target_y2 = min(frame_h, bbox.y2 + pad_y)
+        expanded_box = BoundingBox(target_x1, target_y1, target_x2, target_y2)
+        clipped = expanded_box.clip(frame_w, frame_h)
+    else:
+        clipped = bbox.clip(frame_w, frame_h)
+
     if clipped.width < min_width or clipped.height < min_height:
         return None
 
@@ -52,22 +68,24 @@ def preprocess_plate_crop(
     crop: np.ndarray,
     target_height: int = 64,
     variant: str = "clahe_otsu",
+    clear_border_margin: int = 4,
 ) -> Tuple[np.ndarray, str]:
     """
     Apply deterministic preprocessing pipeline tailored for license plate OCR.
 
-    Steps:
-    1. Grayscale conversion.
-    2. Resolution upscaling with bicubic interpolation if below target height.
-    3. CLAHE contrast enhancement for uneven illumination.
-    4. Gaussian/Bilateral smoothing for camera sensor noise.
-    5. Otsu adaptive binarization.
-    6. Polarity check (ensuring black text on white background for Tesseract).
+    Variants:
+    - clahe_otsu (baseline): Grayscale -> Upscale -> CLAHE -> Gaussian blur -> Otsu -> Polarity check -> Border clearance
+    - grayscale: Grayscale -> Upscale
+    - clahe: Grayscale -> Upscale -> CLAHE
+    - otsu: Grayscale -> Upscale -> Gaussian blur -> Otsu -> Polarity check -> Border clearance
+    - adaptive_thresh: Grayscale -> Upscale -> Gaussian blur -> Adaptive threshold -> Polarity check -> Border clearance
+    - bilateral: Grayscale -> Upscale -> CLAHE -> Bilateral filter -> Otsu -> Polarity check -> Border clearance
 
     Args:
         crop: In-memory BGR crop of plate
         target_height: Desired height for stroke definition
         variant: Preprocessing variant name
+        clear_border_margin: Margin in pixels to clear to background (0 to disable)
 
     Returns:
         Tuple of (preprocessed single-channel image matrix, variant name applied).
@@ -86,18 +104,36 @@ def preprocess_plate_crop(
     # 2. Rescale up if necessary for neural LSTM character recognition
     if h < target_height:
         scale = float(target_height) / float(h)
-        new_w = int(w * scale)
+        new_w = max(1, int(w * scale))
         gray = cv2.resize(gray, (new_w, target_height), interpolation=cv2.INTER_CUBIC)
 
+    # Variant: direct grayscale
+    if variant == "grayscale":
+        return gray, variant
+
     # 3. Contrast Normalization via CLAHE
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
-    enhanced = clahe.apply(gray)
+    if variant in ("clahe_otsu", "clahe", "bilateral"):
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+        enhanced = clahe.apply(gray)
+    else:
+        enhanced = gray
 
-    # 4. Subtle Gaussian blur to reduce high-frequency sensor noise
-    blurred = cv2.GaussianBlur(enhanced, (3, 3), 0)
+    if variant == "clahe":
+        return enhanced, variant
 
-    # 5. Otsu thresholding
-    _, binarized = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # 4. Smoothing / Filtering
+    if variant == "bilateral":
+        filtered = cv2.bilateralFilter(enhanced, d=5, sigmaColor=50, sigmaSpace=50)
+    else:
+        filtered = cv2.GaussianBlur(enhanced, (3, 3), 0)
+
+    # 5. Thresholding / Binarization
+    if variant == "adaptive_thresh":
+        binarized = cv2.adaptiveThreshold(
+            filtered, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
+        )
+    else:
+        _, binarized = cv2.threshold(filtered, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
     # 6. Polarity normalization:
     # Tesseract performs best with dark text on a light background.
@@ -115,11 +151,10 @@ def preprocess_plate_crop(
     # 7. Border rim clearing:
     # Outer license plate rims or mounting frames frequently trigger false 'I' or '1' OCR artifacts.
     # Clear outer border margin to pure background (white = 255) to eliminate edge noise.
-    margin = 4
-    if binarized.shape[0] > 20 and binarized.shape[1] > 20:
-        binarized[:margin, :] = 255
-        binarized[-margin:, :] = 255
-        binarized[:, :margin] = 255
-        binarized[:, -margin:] = 255
+    if clear_border_margin > 0 and binarized.shape[0] > (2 * clear_border_margin) and binarized.shape[1] > (2 * clear_border_margin):
+        binarized[:clear_border_margin, :] = 255
+        binarized[-clear_border_margin:, :] = 255
+        binarized[:, :clear_border_margin] = 255
+        binarized[:, -clear_border_margin:] = 255
 
     return binarized, variant

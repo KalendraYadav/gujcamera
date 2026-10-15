@@ -1,0 +1,56 @@
+{
+  "experiment_title": "NETRAVA Phase 5.16 Controlled YOLOv8n Fine-Tuning Experiment",
+  "start_time": "2026-10-10T18:39:53Z",
+  "end_time": "2026-10-10T18:44:08Z",
+  "duration_seconds": 255.0,
+  "duration_minutes": 4.25,
+  "hardware": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 191 Stepping 2, GenuineIntel",
+    "cpu_count_logical": 24,
+    "total_ram_gb": 15.71,
+    "cuda_available": false,
+    "device_used": "cpu"
+  },
+  "software": {
+    "python_version": "3.14.6",
+    "torch_version": "2.14.1+cpu",
+    "ultralytics_version": "ultralytics.models.yolo.model"
+  },
+  "training_parameters": {
+    "starting_checkpoint": "D:\\web project\\gujcamera\\ai-worker\\models\\yolov8n.pt",
+    "dataset_yaml": "D:\\web project\\gujcamera\\fixtures\\datasets\\evaluation\\yolo_dataset\\dataset.yaml",
+    "epochs": 15,
+    "patience": 5,
+    "batch_size": 16,
+    "img_size": 416,
+    "device": "cpu",
+    "workers": 0,
+    "seed": 42,
+    "deterministic": true,
+    "pretrained": true,
+    "project": "D:\\web project\\gujcamera\\ai-worker\\experiments\\phase_5_16",
+    "name": "yolov8n_netrava_exp"
+  },
+  "best_checkpoint_path": "D:\\web project\\gujcamera\\ai-worker\\experiments\\phase_5_16\\yolov8n_netrava_exp\\weights\\best.pt",
+  "last_checkpoint_path": "D:\\web project\\gujcamera\\ai-worker\\experiments\\phase_5_16\\yolov8n_netrava_exp\\weights\\last.pt",
+  "best_checkpoint_size_bytes": 6214890,
+  "total_epochs_executed": 6,
+  "final_epoch_metrics": {
+    "epoch": 6.0,
+    "time": 231.607,
+    "train/box_loss": 1.09478,
+    "train/cls_loss": 1.62404,
+    "train/dfl_loss": 1.21368,
+    "metrics/precision(B)": 0.5535,
+    "metrics/recall(B)": 0.48231,
+    "metrics/mAP50(B)": 0.45957,
+    "metrics/mAP50-95(B)": 0.23015,
+    "val/box_loss": 1.25998,
+    "val/cls_loss": 5.65189,
+    "val/dfl_loss": 1.44909,
+    "lr/pg0": 0.00111689,
+    "lr/pg1": 0.00111689,
+    "lr/pg2": 0.00111689
+  }
+}

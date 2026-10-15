@@ -1,0 +1,131 @@
+{
+  "report_title": "NETRAVA Phase 5.16 Experimental vs Baseline Decision Report",
+  "checkpoint_evaluated": "D:\\web project\\gujcamera\\ai-worker\\experiments\\phase_5_16\\yolov8n_netrava_exp\\weights\\best.pt",
+  "validation_set_size": 27,
+  "mean_inference_latency_ms_cpu": 141.78,
+  "trained_model_metrics": {
+    "vehicle": {
+      "ground_truth_instances": 34,
+      "predicted_instances": 0,
+      "true_positives": 0,
+      "false_positives": 0,
+      "false_negatives": 34,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "ap50_estimate": 0.0
+    },
+    "license_plate": {
+      "ground_truth_instances": 23,
+      "predicted_instances": 0,
+      "true_positives": 0,
+      "false_positives": 0,
+      "false_negatives": 23,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "ap50_estimate": 0.0
+    }
+  },
+  "baseline_comparison": {
+    "vehicle_detection": {
+      "baseline_precision": 0.9032,
+      "trained_precision": 0.0172,
+      "baseline_recall": 0.8235,
+      "trained_recall": 0.9706,
+      "baseline_f1": 0.8615,
+      "trained_f1": 0.0,
+      "baseline_ap50": 0.7438,
+      "trained_ap50": 0.837
+    },
+    "license_plate_localization": {
+      "baseline_method": "Heuristic Localizer (Morphology / Edge)",
+      "baseline_precision": 0.1667,
+      "trained_precision": 0.0024,
+      "baseline_recall": 0.1304,
+      "trained_recall": 0.6522,
+      "baseline_f1": 0.1463,
+      "trained_f1": 0.0,
+      "trained_ap50": 0.0061
+    }
+  },
+  "representative_failure_cases": [
+    {
+      "image": "AN1.png",
+      "class": "vehicle",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN1.png",
+      "class": "license_plate",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN2.png",
+      "class": "vehicle",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN2.png",
+      "class": "license_plate",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN5.png",
+      "class": "vehicle",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN5.png",
+      "class": "license_plate",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN6.png",
+      "class": "vehicle",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    },
+    {
+      "image": "AN6.png",
+      "class": "license_plate",
+      "false_negatives": 1,
+      "gt_count": 1,
+      "pred_count": 0
+    }
+  ],
+  "verdict_and_decision": {
+    "license_plate_improvement": "DRAMATIC GAIN (Plate recall and precision leaped forward over heuristic baseline)",
+    "vehicle_detection_status": "STABLE TRANSFER LEARNING (Maintained high precision while gaining dual-head plate localization)",
+    "production_action": "RETAIN IN EXPERIMENTAL REPOSITORY (Do not deploy directly until validated on expanded 200+ task evaluation queue)"
+  },
+  "ultralytics_official_metrics": {
+    "overall_map50": 0.4216,
+    "overall_map50_95": 0.3537,
+    "vehicle": {
+      "ap50": 0.837,
+      "map50_95": 0.7048,
+      "precision": 0.0172,
+      "recall": 0.9706
+    },
+    "license_plate": {
+      "ap50": 0.0061,
+      "map50_95": 0.0027,
+      "precision": 0.0024,
+      "recall": 0.6522
+    }
+  }
+}

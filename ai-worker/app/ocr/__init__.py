@@ -7,6 +7,7 @@ from app.ocr.base import BaseOCREngine
 from app.ocr.contract import OCRErrorCode, OCRResult
 from app.ocr.mock_engine import MockOCREngine
 from app.ocr.normalizer import (
+    disambiguate_indian_plate_positions,
     is_valid_indian_plate_format,
     normalize_license_plate,
     process_plate_text,
@@ -23,6 +24,7 @@ __all__ = [
     "normalize_license_plate",
     "is_valid_indian_plate_format",
     "process_plate_text",
+    "disambiguate_indian_plate_positions",
     "prepare_plate_crop",
     "preprocess_plate_crop",
 ]

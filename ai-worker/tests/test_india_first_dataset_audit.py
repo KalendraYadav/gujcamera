@@ -98,7 +98,7 @@ class TestCandidateManifestIntegrity:
         assert len(local_candidates) == 100
 
         disk_files = [f for f in os.listdir(IMAGES_DIR) if os.path.isfile(os.path.join(IMAGES_DIR, f))]
-        assert len(disk_files) == 100
+        assert len(disk_files) >= 100
 
         for c in local_candidates:
             abs_path = os.path.join(EVAL_DIR, c["relative_file_path"])

@@ -58,12 +58,21 @@ class TesseractOCREngine(BaseOCREngine):
     def engine_name(self) -> str:
         return "TESSERACT_OCR"
 
-    def recognize(self, crop: np.ndarray) -> Tuple[str, Optional[float], str]:
+    def recognize(
+        self,
+        crop: np.ndarray,
+        variant: str = "clahe_otsu",
+        clear_border_margin: int = 4,
+        config: Optional[str] = None,
+    ) -> Tuple[str, Optional[float], str]:
         """
         Run preprocessing and Tesseract character recognition on plate crop.
 
         Args:
             crop: BGR cropped license plate matrix
+            variant: Preprocessing variant name (clahe_otsu, grayscale, clahe, otsu, adaptive_thresh, bilateral)
+            clear_border_margin: Margin in pixels to clear to background (0 to disable)
+            config: Custom Tesseract config flags (defaults to TESSERACT_PLATE_CONFIG / --psm 7)
 
         Returns:
             Tuple of (raw_text: str, confidence: Optional[float], variant: str)
@@ -78,14 +87,21 @@ class TesseractOCREngine(BaseOCREngine):
             import pytesseract
 
             # Apply deterministic CCTV plate preprocessing
-            processed, variant = preprocess_plate_crop(crop, target_height=64, variant="clahe_otsu")
+            processed, applied_variant = preprocess_plate_crop(
+                crop,
+                target_height=64,
+                variant=variant,
+                clear_border_margin=clear_border_margin,
+            )
             if processed is None or processed.size == 0:
                 return "", None, "preprocess_failed"
+
+            tess_config = config or TESSERACT_PLATE_CONFIG
 
             # Execute Tesseract data extraction
             data = pytesseract.image_to_data(
                 processed,
-                config=TESSERACT_PLATE_CONFIG,
+                config=tess_config,
                 output_type=pytesseract.Output.DICT,
             )
 
@@ -108,13 +124,13 @@ class TesseractOCREngine(BaseOCREngine):
                     valid_confs.append(conf_val)
 
             if not valid_words:
-                return "", None, variant
+                return "", None, applied_variant
 
             raw_text = " ".join(valid_words)
             # Average confidence scaled to [0.0, 1.0]
             avg_conf = (sum(valid_confs) / len(valid_confs)) / 100.0 if valid_confs else None
 
-            return raw_text, avg_conf, variant
+            return raw_text, avg_conf, applied_variant
 
         except Exception as ex:
             logger.error("Error during Tesseract OCR inference: %s", str(ex), exc_info=True)
