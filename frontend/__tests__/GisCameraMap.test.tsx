@@ -167,10 +167,13 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
 
 
     await waitFor(() => {
-      expect(camerasApi.getCameras).toHaveBeenCalledWith({
-        bbox: '72.500000,23.000000,72.650000,23.250000',
-        limit: 100,
-      });
+      expect(camerasApi.getCameras).toHaveBeenCalledWith(
+        {
+          bbox: '72.500000,23.000000,72.650000,23.250000',
+          limit: 500,
+        },
+        { signal: expect.any(AbortSignal) }
+      );
     });
   });
 
@@ -308,7 +311,7 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
           state: 'Gujarat',
         },
         streams: [],
-        health: { status: 'ONLINE', last_heartbeat: '2026-09-09T01:58:24.044Z' },
+        health: { status: 'ONLINE', last_heartbeat: '2026-09-09T01:58:24.044Z', fps_actual: null, packet_loss: null },
       },
       {
         id: 'cam-gnd-02',
@@ -331,7 +334,7 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
           state: 'Gujarat',
         },
         streams: [],
-        health: { status: 'DEGRADED', last_heartbeat: '2026-09-09T01:58:24.072Z' },
+        health: { status: 'DEGRADED', last_heartbeat: '2026-09-09T01:58:24.072Z', fps_actual: null, packet_loss: null },
       },
       {
         id: 'cam-mrt-03',
@@ -354,7 +357,7 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
           state: 'Uttar Pradesh',
         },
         streams: [],
-        health: { status: 'OFFLINE', last_heartbeat: '2026-09-09T01:58:24.072Z' },
+        health: { status: 'OFFLINE', last_heartbeat: '2026-09-09T01:58:24.072Z', fps_actual: null, packet_loss: null },
       },
       {
         id: 'cam-mum-04',
@@ -377,7 +380,7 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
           state: 'Maharashtra',
         },
         streams: [],
-        health: { status: 'ONLINE', last_heartbeat: '2026-09-09T01:58:24.072Z' },
+        health: { status: 'ONLINE', last_heartbeat: '2026-09-09T01:58:24.072Z', fps_actual: null, packet_loss: null },
       },
     ];
 
@@ -639,11 +642,12 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
         updated_at: '2026-09-09T01:58:24.045Z',
         location: {
           address: 'No GPS Assigned',
+          zone: 'HQ',
           district: 'Gandhinagar',
           state: 'Gujarat',
         },
         streams: [],
-        health: { status: 'ONLINE' },
+        health: { status: 'ONLINE', last_heartbeat: '2026-09-09T01:58:24.044Z', fps_actual: null, packet_loss: null },
       };
 
       createdMarkers = [];
@@ -678,11 +682,12 @@ describe('GIS Camera Map Component (Phase 4B)', () => {
         updated_at: '2026-09-09T01:58:24.045Z',
         location: {
           address: '',
+          zone: 'Unassigned',
           district: 'Ahmedabad',
           state: 'Gujarat',
         },
         streams: [],
-        health: { status: 'OFFLINE', packet_loss: undefined },
+        health: { status: 'OFFLINE', last_heartbeat: '', fps_actual: null, packet_loss: null },
       };
 
       (camerasApi.getCameras as any).mockResolvedValue({

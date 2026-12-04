@@ -87,6 +87,28 @@ export class AuditService {
       }
     }
 
+    if (query.status === 'FAILURE') {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            { action: { contains: 'FAIL', mode: 'insensitive' } },
+            { action: { contains: 'BREACH', mode: 'insensitive' } },
+          ],
+        },
+      ];
+    } else if (query.status === 'SUCCESS') {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          NOT: [
+            { action: { contains: 'FAIL', mode: 'insensitive' } },
+            { action: { contains: 'BREACH', mode: 'insensitive' } },
+          ],
+        },
+      ];
+    }
+
     const [total, records] = await Promise.all([
       this.prisma.auditLog.count({ where }),
       this.prisma.auditLog.findMany({
@@ -107,19 +129,25 @@ export class AuditService {
       }),
     ]);
 
-    const sanitizedRecords = records.map((rec) => ({
-      id: rec.id,
-      actor_id: rec.actorId,
-      actor_email: rec.actor?.email || 'SYSTEM / AUTOMATED',
-      actor_role: rec.actor?.role?.name || 'SYSTEM',
-      actor_department: rec.actor?.department?.name || 'SYSTEM_INTERNAL',
-      action: rec.action,
-      resource: rec.resource,
-      before: this.sanitizeData(rec.before),
-      after: this.sanitizeData(rec.after),
-      ts: rec.ts.toISOString(),
-      correlation_id: rec.correlationId,
-    }));
+    const sanitizedRecords = records.map((rec) => {
+      const upperAction = (rec.action || '').toUpperCase();
+      const status =
+        upperAction.includes('FAIL') || upperAction.includes('BREACH') ? 'FAILURE' : 'SUCCESS';
+      return {
+        id: rec.id,
+        actor_id: rec.actorId,
+        actor_email: rec.actor?.email || 'SYSTEM / AUTOMATED',
+        actor_role: rec.actor?.role?.name || 'SYSTEM',
+        actor_department: rec.actor?.department?.name || 'SYSTEM_INTERNAL',
+        action: rec.action,
+        status,
+        resource: rec.resource,
+        before: this.sanitizeData(rec.before),
+        after: this.sanitizeData(rec.after),
+        ts: rec.ts.toISOString(),
+        correlation_id: rec.correlationId,
+      };
+    });
 
     return {
       data: sanitizedRecords,
@@ -142,7 +170,14 @@ export class AuditService {
     before?: any;
     after?: any;
     correlationId?: string;
+    throwOnFailure?: boolean;
   }) {
+    const safeCorrelationId =
+      params.correlationId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.correlationId.trim())
+        ? params.correlationId.trim()
+        : undefined;
+
     try {
       return await this.prisma.auditLog.create({
         data: {
@@ -151,12 +186,14 @@ export class AuditService {
           resource: params.resource,
           before: params.before ? this.sanitizeData(params.before) : undefined,
           after: params.after ? this.sanitizeData(params.after) : undefined,
-          correlationId: params.correlationId,
+          correlationId: safeCorrelationId,
         },
       });
     } catch (err: any) {
       this.logger.error(`Failed to record audit log (${params.action}): ${err.message}`);
-      // Do not crash application on secondary audit errors
+      if (params.throwOnFailure) {
+        throw err;
+      }
       return null;
     }
   }

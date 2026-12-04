@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Prisma, AlertStatus } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AlertQueryDto } from './dto/alert-query.dto';
@@ -15,16 +16,29 @@ import { AlertTransitionDto } from './dto/alert-transition.dto';
 import { normalizeLicensePlate } from '../vehicles/utils/plate-normalizer';
 import { AlertsGateway } from './alerts.gateway';
 import { classifySightingIncidentRelation } from '../watchlists/utils/incident-classifier.util';
+import { RedisStreamClient } from '../../common/events/redis/redis-stream.client';
 
 @Injectable()
 export class AlertsService {
   private readonly logger = new Logger(AlertsService.name);
+  private readonly cooldownSeconds: number;
 
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly alertsGateway?: AlertsGateway,
-  ) {}
+    @Optional()
+    private readonly redisClient?: RedisStreamClient,
+    @Optional()
+    private readonly configService?: ConfigService,
+  ) {
+    const rawCooldown =
+      this.configService?.get<string | number>('ALERT_COOLDOWN_SECONDS') ??
+      process.env.ALERT_COOLDOWN_SECONDS ??
+      '300';
+    const parsedCooldown = Number(rawCooldown);
+    this.cooldownSeconds = Number.isFinite(parsedCooldown) && parsedCooldown >= 0 ? parsedCooldown : 300;
+  }
 
   /**
    * Process a vehicle sighting against active watchlist entries and generate alerts
@@ -113,31 +127,103 @@ export class AlertsService {
         continue;
       }
 
-      // Create new Alert in canonical 'NEW' status
-      const alert = await this.prisma.alert.create({
-        data: {
-          sourceSightingId: sighting.id,
-          watchlistEntryId: entry.id,
-          severity: entry.priority,
-          status: AlertStatus.NEW,
-          ts: sighting.ts,
-        },
-        include: {
-          sighting: {
-            include: {
-              camera: { include: { location: true, department: { select: { id: true, name: true } } } },
-              vehicle: true,
+      // Distributed atomic cooldown deduplication (ALERT_COOLDOWN_SECONDS)
+      if (this.cooldownSeconds > 0) {
+        const cooldownKey = `gujcamera:alert:cooldown:${sighting.plateNormalized}:${entry.id}:${sighting.cameraId}`;
+        const acquiredLock =
+          typeof this.redisClient?.setNxEx === 'function'
+            ? await this.redisClient.setNxEx(
+                cooldownKey,
+                sighting.id,
+                this.cooldownSeconds,
+              )
+            : null;
+
+        if (acquiredLock === false) {
+          this.logger.debug(
+            `[AlertCooldown] Suppressed duplicate alert via Redis lock for plate ${sighting.plateNormalized} at camera ${sighting.cameraId} within ${this.cooldownSeconds}s window`,
+          );
+          continue;
+        }
+
+        if (acquiredLock === null || acquiredLock === undefined) {
+          // Redis offline fallback: verify recent identical alert in PostgreSQL
+          const cooldownSince = new Date(sighting.ts.getTime() - this.cooldownSeconds * 1000);
+          const recentAlert = await this.prisma.alert.findFirst({
+            where: {
+              watchlistEntryId: entry.id,
+              ts: { gte: cooldownSince },
+              sighting: {
+                plateNormalized: sighting.plateNormalized,
+                cameraId: sighting.cameraId,
+              },
             },
+            select: { id: true },
+          });
+          if (recentAlert) {
+            this.logger.debug(
+              `[AlertCooldown] Suppressed duplicate alert via DB check for plate ${sighting.plateNormalized} at camera ${sighting.cameraId} within ${this.cooldownSeconds}s window`,
+            );
+            continue;
+          }
+        }
+      }
+
+      // Create new Alert in canonical 'NEW' status with race-safe P2002 deduplication
+      let alert: any;
+      try {
+        alert = await this.prisma.alert.create({
+          data: {
+            sourceSightingId: sighting.id,
+            watchlistEntryId: entry.id,
+            severity: entry.priority,
+            status: AlertStatus.NEW,
+            matchType: 'LIVE',
+            ts: sighting.ts,
           },
-          watchlistEntry: {
-            include: {
-              watchlist: { include: { department: { select: { id: true, name: true } } } },
+          include: {
+            sighting: {
+              include: {
+                camera: { include: { location: true, department: { select: { id: true, name: true } } } },
+                vehicle: true,
+              },
             },
+            watchlistEntry: {
+              include: {
+                watchlist: { include: { department: { select: { id: true, name: true } } } },
+              },
+            },
+            acknowledgedBy: { select: { id: true, email: true } },
+            resolvedBy: { select: { id: true, email: true } },
           },
-          acknowledgedBy: { select: { id: true, email: true } },
-          resolvedBy: { select: { id: true, email: true } },
-        },
-      });
+        });
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002') {
+          const racedAlert = await this.prisma.alert.findFirst({
+            where: { sourceSightingId: sighting.id, watchlistEntryId: entry.id },
+            include: {
+              sighting: {
+                include: {
+                  camera: { include: { location: true, department: { select: { id: true, name: true } } } },
+                  vehicle: true,
+                },
+              },
+              watchlistEntry: {
+                include: {
+                  watchlist: { include: { department: { select: { id: true, name: true } } } },
+                },
+              },
+              acknowledgedBy: { select: { id: true, email: true } },
+              resolvedBy: { select: { id: true, email: true } },
+            },
+          });
+          if (racedAlert) {
+            generatedAlerts.push(this.formatAlertResponse(racedAlert));
+            continue;
+          }
+        }
+        throw createErr;
+      }
 
       // Synchronous audit record for alert creation
       await this.recordAuditLog(
@@ -210,11 +296,28 @@ export class AlertsService {
       };
     }
 
-    if (query.department_id) {
-      where.sighting = {
-        ...(where.sighting as any),
-        camera: { departmentId: query.department_id },
-      };
+    const isGlobalRole = user?.role === 'SUPER_ADMIN' || user?.role === 'SYSTEM_AUDITOR';
+    const effectiveDeptId = isGlobalRole
+      ? query.department_id
+      : user?.departmentId || query.department_id;
+
+    if (!isGlobalRole && query.department_id && user?.departmentId && query.department_id !== user.departmentId) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Cannot query alerts outside your assigned department',
+      });
+    }
+
+    if (effectiveDeptId) {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            { sighting: { camera: { departmentId: effectiveDeptId } } },
+            { watchlistEntry: { watchlist: { departmentId: effectiveDeptId } } },
+          ],
+        },
+      ];
     }
 
     const fromDate = query.from ? new Date(query.from) : undefined;
@@ -238,12 +341,14 @@ export class AlertsService {
       where.id = { gt: query.cursor };
     }
 
-    const effectiveTake = query.match_type ? Math.max(limit * 5, 200) : limit;
+    if (query.match_type) {
+      where.matchType = query.match_type.toUpperCase();
+    }
 
     const [alerts, total] = await Promise.all([
       this.prisma.alert.findMany({
         where,
-        take: effectiveTake,
+        take: limit,
         skip: query.cursor ? undefined : skip,
         orderBy: [{ status: 'asc' }, { ts: 'desc' }],
         include: {
@@ -274,22 +379,7 @@ export class AlertsService {
       this.prisma.alert.count({ where }),
     ]);
 
-    let formatted = alerts.map((a) => this.formatAlertResponse(a));
-    if (query.match_type) {
-      const targetType = query.match_type.toUpperCase();
-      formatted = formatted.filter((a) => a.match_type === targetType);
-      const filteredTotal = formatted.length;
-      const pagedData = formatted.slice(0, limit);
-      return {
-        data: pagedData,
-        pagination: {
-          page,
-          limit,
-          total: filteredTotal,
-          total_pages: Math.ceil(filteredTotal / limit) || 1,
-        },
-      };
-    }
+    const formatted = alerts.map((a) => this.formatAlertResponse(a));
 
     return {
       data: formatted,
@@ -341,7 +431,23 @@ export class AlertsService {
       });
     }
 
+    this.assertAlertDepartmentAccess(alert, user);
+
     return this.formatAlertResponse(alert);
+  }
+
+  private assertAlertDepartmentAccess(alert: any, user?: AuthenticatedUser) {
+    if (!user || user.role === 'SUPER_ADMIN' || user.role === 'SYSTEM_AUDITOR') {
+      return;
+    }
+    const camDeptId = alert?.sighting?.camera?.departmentId || alert?.sighting?.camera?.department?.id;
+    const wlDeptId = alert?.watchlistEntry?.watchlist?.departmentId || alert?.watchlistEntry?.watchlist?.department?.id;
+    if (camDeptId !== user.departmentId && wlDeptId !== user.departmentId) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Alert belongs to another department jurisdiction',
+      });
+    }
   }
 
   /**
@@ -386,6 +492,8 @@ export class AlertsService {
         message: `Alert with ID '${id}' does not exist`,
       });
     }
+
+    this.assertAlertDepartmentAccess(alert, user);
 
     const currentStatus = alert.status;
     const targetStatus = dto.status;

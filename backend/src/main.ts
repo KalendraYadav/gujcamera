@@ -7,12 +7,14 @@ import { AppModule } from './app.module';
 import { OnvifProtocolTestFixture } from './modules/cameras/fixtures/onvif-protocol.fixture';
 
 import { createCorsOptions } from './common/config/cors.config';
+import { httpCompressionMiddleware } from './common/middleware/compression.middleware';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  // 1. Security Headers (Helmet)
+  // 1. Security Headers (Helmet) & Response Compression
+  app.use(httpCompressionMiddleware);
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -40,18 +42,22 @@ async function bootstrap() {
     }),
   );
 
-  // 5. OpenAPI / Swagger Documentation
-  const config = new DocumentBuilder()
-    .setTitle('Gujarat Police Unified CCTV Intelligence Platform — API')
-    .setDescription('REST API Specification for CCTV Federation, AI Intelligence, and Command Control')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .addTag('Health', 'System health and infrastructure diagnostics')
-    .addTag('Auth', 'Authentication, session refresh, and user profile')
-    .build();
+  // 5. OpenAPI / Swagger Documentation (non-production or explicit opt-in only)
+  const swaggerEnabled =
+    process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
+  if (swaggerEnabled) {
+    const config = new DocumentBuilder()
+      .setTitle('Gujarat Police Unified CCTV Intelligence Platform — API')
+      .setDescription('REST API Specification for CCTV Federation, AI Intelligence, and Command Control')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .addTag('Health', 'System health and infrastructure diagnostics')
+      .addTag('Auth', 'Authentication, session refresh, and user profile')
+      .build();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   // 6. Start HTTP Server
   const port = process.env.PORT || 4000;

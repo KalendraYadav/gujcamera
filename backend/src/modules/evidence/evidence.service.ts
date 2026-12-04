@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  ForbiddenException,
   ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
@@ -13,27 +14,27 @@ import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import * as crypto from 'crypto';
 import AdmZip from 'adm-zip';
 import { Readable } from 'stream';
+import { getMinioConfig } from '../../common/config/security-config.util';
 
 @Injectable()
 export class EvidenceService {
   private readonly logger = new Logger(EvidenceService.name);
   private readonly s3Client: S3Client;
-  private readonly defaultBucket = 'police-evidence-vault';
+  private readonly defaultBucket: string;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
   ) {
-    const minioEndpoint = process.env.MINIO_ENDPOINT || 'http://localhost:9000';
-    const accessKey = process.env.MINIO_ROOT_USER || 'minio_admin';
-    const secretKey = process.env.MINIO_ROOT_PASSWORD || 'minio_dev_secret_2026';
+    const minioCfg = getMinioConfig();
+    this.defaultBucket = minioCfg.bucket;
 
     this.s3Client = new S3Client({
-      endpoint: minioEndpoint,
+      endpoint: minioCfg.endpoint,
       region: 'us-east-1',
       credentials: {
-        accessKeyId: accessKey,
-        secretAccessKey: secretKey,
+        accessKeyId: minioCfg.accessKey,
+        secretAccessKey: minioCfg.secretKey,
       },
       forcePathStyle: true,
     });
@@ -97,9 +98,22 @@ export class EvidenceService {
       sighting = await this.prisma.vehicleSighting.findUnique({
         where: { id: evidence.sourceId },
         include: {
-          camera: { select: { id: true, name: true, lat: true, long: true } },
+          camera: { select: { id: true, name: true, lat: true, long: true, departmentId: true } },
           vehicle: { select: { plateNormalized: true, attributes: true } },
         },
+      });
+    }
+
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      sighting?.camera?.departmentId &&
+      sighting.camera.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Evidence belongs to another department jurisdiction',
       });
     }
 
@@ -177,6 +191,7 @@ export class EvidenceService {
         computed_sha256: verificationResult.calculated_hash,
         timestamp: new Date().toISOString(),
       },
+      throwOnFailure: true,
     });
 
     return {
@@ -233,6 +248,27 @@ export class EvidenceService {
       throw new NotFoundException(`Evidence artifact '${id}' not found`);
     }
 
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      evidence.sourceType === EvidenceSourceType.SIGHTING
+    ) {
+      const sightingScope = await this.prisma.vehicleSighting.findUnique({
+        where: { id: evidence.sourceId },
+        select: { camera: { select: { departmentId: true } } },
+      });
+      if (
+        sightingScope?.camera?.departmentId &&
+        sightingScope.camera.departmentId !== user.departmentId
+      ) {
+        throw new ForbiddenException({
+          error_code: 'DEPARTMENT_ACCESS_DENIED',
+          message: 'Evidence belongs to another department jurisdiction',
+        });
+      }
+    }
+
     const { bucket, key } = this.parseStorageRef(evidence.storageRef);
 
     // Fetch original raw bytes from MinIO vault (throws NotFoundException / ServiceUnavailableException on failure)
@@ -261,6 +297,21 @@ export class EvidenceService {
         `INTEGRITY_VERIFICATION_FAILED: Stored evidence frame byte digest does not match recorded canonical hash. Expected ${evidence.hash}, computed ${calculatedHash}. Streaming blocked.`,
       );
     }
+
+    await this.auditService.recordAudit({
+      actorId: user?.id,
+      action: 'EVIDENCE_FRAME_VIEWED',
+      resource: 'evidence',
+      after: {
+        evidence_id: evidence.id,
+        sighting_id: evidence.sourceId,
+        storage_ref: evidence.storageRef,
+        sha256_hash: evidence.hash,
+        verification_result: 'VERIFIED_MATCH',
+        actor_email: user?.email,
+      },
+      throwOnFailure: true,
+    });
 
     return {
       frameBuffer,
@@ -301,9 +352,22 @@ export class EvidenceService {
       sighting = await this.prisma.vehicleSighting.findUnique({
         where: { id: evidence.sourceId },
         include: {
-          camera: { select: { id: true, name: true, lat: true, long: true } },
+          camera: { select: { id: true, name: true, lat: true, long: true, departmentId: true } },
           vehicle: { select: { plateNormalized: true, attributes: true } },
         },
+      });
+    }
+
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      sighting?.camera?.departmentId &&
+      sighting.camera.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Evidence belongs to another department jurisdiction',
       });
     }
 
@@ -363,7 +427,8 @@ export class EvidenceService {
         exporting_role: user.role,
         exported_at: new Date().toISOString(),
         verification_result: 'SHA-256_MATCH_VERIFIED',
-        fips_compliant: true,
+        hash_algorithm: 'SHA-256',
+        fips_140_validated_module: false,
       },
     };
     const metadataJson = JSON.stringify(metadataObj, null, 2);

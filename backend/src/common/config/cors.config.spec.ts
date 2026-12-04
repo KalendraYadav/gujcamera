@@ -27,49 +27,42 @@ describe('CORS Configuration', () => {
       expect(isOriginAllowed(undefined as any, configuredOrigins)).toBe(true);
     });
 
-    it('allows localhost and loopback on any port', () => {
-      expect(isOriginAllowed('http://localhost:3000', configuredOrigins)).toBe(true);
-      expect(isOriginAllowed('http://localhost:4000', configuredOrigins)).toBe(true);
-      expect(isOriginAllowed('http://127.0.0.1:3000', configuredOrigins)).toBe(true);
-      expect(isOriginAllowed('https://localhost:3000', configuredOrigins)).toBe(true);
+    it('allows localhost and loopback on any port in non-production environments', () => {
+      expect(isOriginAllowed('http://localhost:3000', configuredOrigins, 'development')).toBe(true);
+      expect(isOriginAllowed('http://localhost:4000', configuredOrigins, 'development')).toBe(true);
+      expect(isOriginAllowed('http://127.0.0.1:3000', configuredOrigins, 'development')).toBe(true);
+      expect(isOriginAllowed('https://localhost:3000', configuredOrigins, 'development')).toBe(true);
     });
 
-    it('allows Cloudflare trycloudflare tunnels', () => {
-      expect(isOriginAllowed('https://demo-tunnel-abc123.trycloudflare.com', configuredOrigins)).toBe(true);
+    it('allows Cloudflare trycloudflare tunnels ONLY in development', () => {
+      expect(isOriginAllowed('https://demo-tunnel-abc123.trycloudflare.com', configuredOrigins, 'development')).toBe(true);
+      expect(isOriginAllowed('https://demo-tunnel-abc123.trycloudflare.com', configuredOrigins, 'production')).toBe(false);
     });
 
-    it('allows EXACT deployed Vercel origin for NETRAVA', () => {
+    it('allows Vercel preview wildcards ONLY in development unless explicitly configured in production', () => {
       expect(
         isOriginAllowed(
           'https://gujcamera-bj85w3tfw-kalendrayadavs-projects.vercel.app',
           configuredOrigins,
+          'development',
         ),
       ).toBe(true);
-    });
-
-    it('allows deployed Vercel origin even with accidental trailing slash', () => {
       expect(
         isOriginAllowed(
           'https://gujcamera-bj85w3tfw-kalendrayadavs-projects.vercel.app/',
           configuredOrigins,
+          'development',
         ),
       ).toBe(true);
-    });
-
-    it('allows Vercel production and branch domains for gujcamera', () => {
-      expect(isOriginAllowed('https://gujcamera.vercel.app', configuredOrigins)).toBe(true);
-      expect(isOriginAllowed('https://gujcamera-git-main.vercel.app', configuredOrigins)).toBe(true);
+      expect(isOriginAllowed('https://gujcamera.vercel.app', configuredOrigins, 'production')).toBe(false);
       expect(
-        isOriginAllowed(
-          'https://gujcamera-preview-kalendrayadavs-projects.vercel.app',
-          configuredOrigins,
-        ),
+        isOriginAllowed('https://gujcamera.vercel.app', ['https://gujcamera.vercel.app'], 'production'),
       ).toBe(true);
     });
 
-    it('allows explicitly configured origins case-insensitively', () => {
-      expect(isOriginAllowed('https://custom-police-portal.gov.in', configuredOrigins)).toBe(true);
-      expect(isOriginAllowed('HTTPS://CUSTOM-POLICE-PORTAL.GOV.IN', configuredOrigins)).toBe(true);
+    it('allows explicitly configured origins case-insensitively across all environments', () => {
+      expect(isOriginAllowed('https://custom-police-portal.gov.in', configuredOrigins, 'production')).toBe(true);
+      expect(isOriginAllowed('HTTPS://CUSTOM-POLICE-PORTAL.GOV.IN', configuredOrigins, 'production')).toBe(true);
     });
 
     it('blocks arbitrary unknown domains', () => {
@@ -84,7 +77,7 @@ describe('CORS Configuration', () => {
       const options = createCorsOptions('https://custom.portal');
       expect(options.credentials).toBe(true);
       expect(options.methods).toEqual(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
-      expect(options.allowedHeaders).toEqual(['Content-Type', 'Authorization', 'X-Request-Id']);
+      expect(options.allowedHeaders).toEqual(['Content-Type', 'Authorization', 'X-Request-Id', 'X-Correlation-Id']);
 
       const originFn = options.origin as Function;
       let callbackResult: boolean | undefined;

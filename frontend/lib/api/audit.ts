@@ -35,7 +35,9 @@ export const auditApi = {
     if (filter?.include_system_reads !== undefined) {
       query.set('include_system_reads', String(filter.include_system_reads));
     }
-    // NOTE: sort_order and status are not whitelisted on backend AuditQueryDto.
+    if (filter?.status === 'SUCCESS' || filter?.status === 'FAILURE') {
+      query.set('status', filter.status);
+    }
     // Immutable audit logs are always ordered ts: desc by the backend service.
 
     const qs = query.toString();

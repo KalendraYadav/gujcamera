@@ -629,9 +629,32 @@ export function VehicleTrackingOverlay({
 
   const rafRef = useRef<number>(0);
   const currentSlotStates = useRef<string[]>(Array(MAX_SLOTS).fill(''));
+  const overlayRootRef = useRef<HTMLDivElement | null>(null);
+  const containerSizeRef = useRef<{ width: number; height: number }>({ width: 1200, height: 800 });
 
-  // Direct DOM render function
+  useEffect(() => {
+    const el = overlayRootRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        containerSizeRef.current = { width: rect.width, height: rect.height };
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure, { passive: true });
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  // Direct GPU-accelerated DOM render function
   const renderSlots = (boxes: ActiveBox[]) => {
+    const { width: rootW, height: rootH } = containerSizeRef.current;
+
     for (let i = 0; i < MAX_SLOTS; i++) {
       const container = slotContainers.current[i];
       if (!container) continue;
@@ -643,13 +666,15 @@ export function VehicleTrackingOverlay({
         continue;
       }
 
-      const left = box.cx - box.w / 2;
-      const top  = box.cy - box.h / 2;
+      const leftPct = box.cx - box.w / 2;
+      const topPct = box.cy - box.h / 2;
+      const tx = (leftPct / 100) * rootW;
+      const ty = (topPct / 100) * rootH;
 
-      container.style.left    = `${left}%`;
-      container.style.top     = `${top}%`;
-      container.style.width   = `${box.w}%`;
-      container.style.height  = `${box.h}%`;
+      // GPU-composited positioning via translate3d + width/height only when needed
+      container.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
+      container.style.width = `${box.w.toFixed(2)}%`;
+      container.style.height = `${box.h.toFixed(2)}%`;
       container.style.opacity = String(box.opacity);
 
       // Depth scale: larger when closer to foreground (high cy), smaller when far (low cy)
@@ -737,7 +762,7 @@ export function VehicleTrackingOverlay({
     renderSlots(initialBoxes);
   }, []);
 
-  // 60fps synchronous render loop directly locked to video playback timeline
+  // Synchronous render loop paused automatically when document hidden or video paused
   useEffect(() => {
     if (isReducedMotion) {
       const initialBoxes = getActiveVehicleBoxes(0.00);
@@ -745,29 +770,50 @@ export function VehicleTrackingOverlay({
       return;
     }
 
+    let cancelled = false;
+    const scheduleNext = () => {
+      if (!cancelled && !document.hidden) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
     const tick = () => {
+      if (cancelled || document.hidden) {
+        rafRef.current = 0;
+        return;
+      }
       let t = 0.00;
       const vid = videoRef.current;
       if (vid && !vid.paused && vid.readyState >= 1) {
         t = vid.currentTime;
+        const boxes = getActiveVehicleBoxes(t);
+        renderSlots(boxes);
       }
-      const boxes = getActiveVehicleBoxes(t);
-      renderSlots(boxes);
-
-      rafRef.current = requestAnimationFrame(tick);
+      scheduleNext();
     };
 
+    const handleVisibility = () => {
+      if (!document.hidden && !cancelled && !rafRef.current) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
     rafRef.current = requestAnimationFrame(tick);
 
     return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
       }
     };
   }, [videoRef, isReducedMotion]);
 
   return (
     <div
+      ref={overlayRootRef}
       aria-hidden="true"
       style={{
         position: 'absolute',
@@ -817,7 +863,7 @@ export function VehicleTrackingOverlay({
               height: '10%',
               opacity: index < 3 ? 0.92 : 0, // Slot 0, 1, 2 visible immediately on frame 0
               pointerEvents: 'none',
-              willChange: 'left, top, width, height, opacity',
+              willChange: 'transform, opacity',
               animation: `cvGlitchPulse ${3.2 + index * 0.7}s ease-in-out infinite`,
             }}
           >

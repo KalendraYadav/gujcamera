@@ -107,6 +107,9 @@ class WorkerHealthManager:
     def __init__(self):
         self.started_at: float = time.time()
         self.worker_status: str = "RUNNING"
+        self.ocr_ready: bool = True
+        self.queue_drops: int = 0
+        self.queue_depth: int = 0
         self._cameras: Dict[str, CameraHealthTracker] = {}
         self._lock = threading.Lock()
 
@@ -174,6 +177,8 @@ class WorkerHealthManager:
         overall_status = "HEALTHY"
         if w["status"] != "RUNNING":
             overall_status = "UNAVAILABLE"
+        elif not self.ocr_ready:
+            overall_status = "DEGRADED"
         elif publisher_metrics and publisher_metrics.get("buffer_drops", 0) > 0:
             overall_status = "DEGRADED"
         elif pipeline_metrics and pipeline_metrics.get("p95_latency_ms", 0) > 350.0:
@@ -187,6 +192,11 @@ class WorkerHealthManager:
             "worker_name": worker_name,
             "status": overall_status,
             "worker_lifecycle": w["status"],
+            "ocr_ready": self.ocr_ready,
+            "inference_queue": {
+                "depth": self.queue_depth,
+                "drops": self.queue_drops,
+            },
             "timestamp": now,
             "uptime_seconds": w["uptime_seconds"],
             "streams": {

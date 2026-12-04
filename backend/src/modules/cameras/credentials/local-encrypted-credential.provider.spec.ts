@@ -110,8 +110,9 @@ describe('LocalEncryptedCredentialProvider (Phase 2)', () => {
       const cameraId = 'c1111111-2222-3333-4444-555555555555';
       const encrypted = provider.encryptPayload(cameraId, { password: 'SecretPassword' });
 
-      // Corrupt auth tag
-      const tamperedTag = '00' + encrypted.authTag.substring(2);
+      // Corrupt auth tag deterministically (guarantee first byte differs)
+      const firstByte = encrypted.authTag.slice(0, 2).toLowerCase();
+      const tamperedTag = (firstByte === 'ff' ? '00' : 'ff') + encrypted.authTag.substring(2);
 
       expect(() => {
         provider.decryptPayload(cameraId, encrypted.ciphertext, encrypted.iv, tamperedTag);

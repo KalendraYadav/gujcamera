@@ -32,3 +32,14 @@ export class AlertDismissDto {
   @MaxLength(500)
   reason!: string;
 }
+
+export class AlertResolveDto {
+  @ApiPropertyOptional({
+    description: 'Optional resolution notes explaining investigative conclusion',
+    example: 'Vehicle recovered and verified by field unit',
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  reason?: string;
+}

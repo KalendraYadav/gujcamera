@@ -14,29 +14,40 @@ export function parseCorsOrigins(rawEnv?: string): string[] {
 
 /**
  * Validates whether an incoming HTTP Origin is authorized to access the API.
- * Preserves security without using wildcards for authenticated credentialed CORS.
+ * In production, strictly enforces explicit CORS_ORIGINS allowlist without wildcard tunnels.
  */
-export function isOriginAllowed(origin: string, configuredOrigins: string[]): boolean {
+export function isOriginAllowed(
+  origin: string,
+  configuredOrigins: string[],
+  nodeEnv: string = process.env.NODE_ENV || 'development',
+): boolean {
   if (!origin) return true;
 
   const normalized = origin.trim().replace(/\/+$/, '');
+  const isProd = nodeEnv === 'production';
+  const allowDevWildcards =
+    !isProd || process.env.ALLOW_DEV_CORS_WILDCARDS === 'true';
 
-  // 1. Localhost and loopback interfaces (dev, e2e, local docker)
+  // 1. Explicitly configured origins from CORS_ORIGINS environment variable (highest precedence in all envs)
+  if (configuredOrigins.some((allowed) => allowed.toLowerCase() === normalized.toLowerCase())) {
+    return true;
+  }
+
+  if (!allowDevWildcards) {
+    return false;
+  }
+
+  // 2. Localhost and loopback interfaces (dev, e2e, local docker only)
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
     return true;
   }
 
-  // 2. Cloudflare development and judge demo tunnels
+  // 3. Cloudflare development tunnels (non-production only)
   if (/^https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com$/i.test(normalized)) {
     return true;
   }
 
-  // 3. Vercel deployments for NETRAVA (preview deployments, team aliases, and production domains)
-  // Matches exact Vercel project URLs such as:
-  // - https://gujcamera-bj85w3tfw-kalendrayadavs-projects.vercel.app
-  // - https://gujcamera-kalendrayadavs-projects.vercel.app
-  // - https://gujcamera.vercel.app
-  // - https://gujcamera-*.vercel.app
+  // 4. Vercel preview deployments (non-production only unless explicitly placed in CORS_ORIGINS)
   if (
     /^https:\/\/[a-zA-Z0-9-]+-kalendrayadavs-projects\.vercel\.app$/i.test(normalized) ||
     /^https:\/\/gujcamera(-[a-zA-Z0-9-]+)?\.vercel\.app$/i.test(normalized)
@@ -44,8 +55,7 @@ export function isOriginAllowed(origin: string, configuredOrigins: string[]): bo
     return true;
   }
 
-  // 4. Explicitly configured origins from CORS_ORIGINS environment variable
-  return configuredOrigins.some((allowed) => allowed.toLowerCase() === normalized.toLowerCase());
+  return false;
 }
 
 /**
@@ -65,7 +75,7 @@ export function createCorsOptions(rawOrigins?: string): CorsOptions {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Correlation-Id'],
     exposedHeaders: ['X-Request-Id'],
     maxAge: 86400,
   };

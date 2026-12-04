@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as http from 'http';
 import * as https from 'https';
 import { sanitizeStreamUrl } from '../../common/utils/url-sanitizer.util';
+import { validateOutboundCameraUrl } from '../../common/utils/ssrf-guard.util';
 
 export interface MediaGatewayHealth {
   isHealthy: boolean;
@@ -352,6 +353,21 @@ export class MediaGatewayService {
         internalHlsUrl,
         isExternalSource: false,
         error: `Unsupported stream protocol: '${sanitizedSource}' is a placeholder or mock source and cannot be registered in MediaMTX`,
+      };
+    }
+
+    try {
+      await validateOutboundCameraUrl(sourceUrl, { allowedProtocols: ['rtsp:', 'rtsps:', 'http:', 'https:'] });
+    } catch (ssrfErr: any) {
+      const msg = ssrfErr?.message || 'External source blocked by SSRF security policy';
+      this.logger.warn(`[MediaGateway] Blocked MediaMTX registration for '${pathName}' (${sanitizedSource}): ${msg}`);
+      return {
+        success: false,
+        pathName,
+        internalRtspUrl: sourceUrl,
+        internalHlsUrl,
+        isExternalSource: false,
+        error: msg,
       };
     }
 

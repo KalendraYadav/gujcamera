@@ -33,6 +33,10 @@ export class VehiclesService {
     this.routeEngine = routeEngine || new RouteIntelligenceEngine();
   }
 
+  private isDemoFallbackEnabled(): boolean {
+    return process.env.ENABLE_DEMO_FALLBACK === 'true' && process.env.NODE_ENV !== 'production';
+  }
+
   /**
    * Search vehicles by normalized plate or prefix, last-seen time range, with pagination
    */
@@ -117,7 +121,7 @@ export class VehiclesService {
       };
     });
 
-    if (mappedVehicles.length === 0) {
+    if (mappedVehicles.length === 0 && this.isDemoFallbackEnabled()) {
       const demoMatches = this.getCanonicalDemoVehicles(searchNormalized);
       if (demoMatches.length > 0) {
         return {
@@ -177,9 +181,11 @@ export class VehiclesService {
     });
 
     if (!vehicle) {
-      const demoDetail = this.getCanonicalDemoVehicleDetail(plate);
-      if (demoDetail) {
-        return demoDetail;
+      if (this.isDemoFallbackEnabled()) {
+        const demoDetail = this.getCanonicalDemoVehicleDetail(plate);
+        if (demoDetail) {
+          return demoDetail;
+        }
       }
       throw new NotFoundException({
         error_code: 'VEHICLE_NOT_FOUND',
@@ -288,9 +294,11 @@ export class VehiclesService {
     });
 
     if (!vehicleExists) {
-      const demoSightings = this.getCanonicalDemoSightings(plate, query);
-      if (demoSightings) {
-        return demoSightings;
+      if (this.isDemoFallbackEnabled()) {
+        const demoSightings = this.getCanonicalDemoSightings(plate, query);
+        if (demoSightings) {
+          return demoSightings;
+        }
       }
       throw new NotFoundException({
         error_code: 'VEHICLE_NOT_FOUND',
@@ -422,9 +430,11 @@ export class VehiclesService {
     });
 
     if (!vehicle) {
-      const demoTimeline = this.getCanonicalDemoTimeline(plate);
-      if (demoTimeline) {
-        return demoTimeline;
+      if (this.isDemoFallbackEnabled()) {
+        const demoTimeline = this.getCanonicalDemoTimeline(plate);
+        if (demoTimeline) {
+          return demoTimeline;
+        }
       }
       throw new NotFoundException({
         error_code: 'VEHICLE_NOT_FOUND',
@@ -608,35 +618,92 @@ export class VehiclesService {
       });
     }
 
-    const records = await this.prisma.auditLog.findMany({
-      where: {
-        resource: { in: ['Vehicle', 'Alert', 'Evidence', 'alerts', 'evidence'] },
-      },
-      take: 200,
-      orderBy: { ts: 'desc' },
-      include: {
-        actor: {
-          select: {
-            id: true,
-            email: true,
-            role: { select: { name: true } },
-            department: { select: { id: true, name: true } },
+    let matching: any[] = [];
+    if (typeof (this.prisma as any).$queryRaw === 'function') {
+      const rawRows: Array<{
+        id: string;
+        actor_id: string | null;
+        action: string;
+        resource: string;
+        ts: Date;
+        correlation_id: string | null;
+        after: any;
+        actor_email: string | null;
+        actor_role: string | null;
+        actor_department: string | null;
+      }> = await this.prisma.$queryRaw`
+        SELECT
+          al.id,
+          al.actor_id,
+          al.action,
+          al.resource,
+          al.ts,
+          al.correlation_id,
+          al.after,
+          u.email AS actor_email,
+          r.name AS actor_role,
+          d.name AS actor_department
+        FROM audit_logs al
+        LEFT JOIN users u ON u.id = al.actor_id
+        LEFT JOIN roles r ON r.id = u.role_id
+        LEFT JOIN departments d ON d.id = u.department_id
+        WHERE al.resource IN ('Vehicle', 'Alert', 'Evidence', 'alerts', 'evidence')
+          AND (
+            al.after->>'plate_normalized' = ${plate}
+            OR al.after->>'plate' = ${plate}
+            OR al.after->>'search_query' = ${plate}
+          )
+        ORDER BY al.ts DESC
+        LIMIT 100
+      `;
+
+      matching = rawRows.map((row) => ({
+        id: row.id,
+        actorId: row.actor_id,
+        action: row.action,
+        resource: row.resource,
+        ts: row.ts instanceof Date ? row.ts : new Date(row.ts),
+        correlationId: row.correlation_id,
+        after: row.after,
+        actor: row.actor_email
+          ? {
+              email: row.actor_email,
+              role: { name: row.actor_role },
+              department: { name: row.actor_department },
+            }
+          : null,
+      }));
+    } else {
+      const records = await this.prisma.auditLog.findMany({
+        where: {
+          resource: { in: ['Vehicle', 'Alert', 'Evidence', 'alerts', 'evidence'] },
+        },
+        take: 200,
+        orderBy: { ts: 'desc' },
+        include: {
+          actor: {
+            select: {
+              id: true,
+              email: true,
+              role: { select: { name: true } },
+              department: { select: { id: true, name: true } },
+            },
           },
         },
-      },
-    });
+      });
 
-    const matching = records.filter((rec) => {
-      const after = rec.after as any;
-      if (!after) return false;
-      return (
-        after.plate_normalized === plate ||
-        after.plate === plate ||
-        after.search_query === plate
-      );
-    });
+      matching = records.filter((rec) => {
+        const after = rec.after as any;
+        if (!after) return false;
+        return (
+          after.plate_normalized === plate ||
+          after.plate === plate ||
+          after.search_query === plate
+        );
+      });
+    }
 
-    if (matching.length === 0) {
+    if (matching.length === 0 && this.isDemoFallbackEnabled()) {
       const demoAudit = this.getCanonicalDemoAudit(plate);
       if (demoAudit) {
         return demoAudit;

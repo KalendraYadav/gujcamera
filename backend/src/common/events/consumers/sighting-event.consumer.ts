@@ -273,6 +273,24 @@ export class SightingEventConsumer implements OnModuleInit, OnModuleDestroy {
         return true;
       }
 
+      // Check for unrecoverable schema/data format errors (e.g. invalid UUID for PostgreSQL uuid column)
+      const isUnrecoverableDataError =
+        typeof dbErr.message === 'string' &&
+        (dbErr.message.includes('Error creating UUID') ||
+          dbErr.message.includes('Inconsistent column data') ||
+          dbErr.message.includes('invalid input syntax for type') ||
+          dbErr.name === 'PrismaClientValidationError');
+
+      if (isUnrecoverableDataError) {
+        this.totalProcessingErrors++;
+        this.totalDeadLettersDropped++;
+        this.logger.error(
+          `[Dead Letter / Invalid UUID] Database persistence rejected unrecoverable column format for sighting '${sighting_id}': ${dbErr.message}. Acknowledging message to avoid consumer starvation.`,
+        );
+        await this.safeAck(this.streamName, this.consumerGroup, message.id);
+        return false;
+      }
+
       this.totalProcessingErrors++;
       this.logger.error(
         `Database persistence failed for sighting '${sighting_id}': ${dbErr.message}. Message remaining unacked for retry.`,

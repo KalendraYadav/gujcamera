@@ -204,7 +204,36 @@ async function runBenchmark(): Promise<void> {
     console.log(`     - p99 Latency: ${proxP99.toFixed(2)} ms`);
     console.log(`     - Mean Latency: ${proxAvg.toFixed(2)} ms\n`);
 
-    // 6. Cleanup & Isolation Verification
+    // 6. Real Production Table EXPLAIN (ANALYZE, BUFFERS) Plan Verification
+    console.log(`📌 [Phase 6] Verifying Query Plans on Production 'cameras' Table...`);
+    const bboxPlan: any = await prisma.$queryRaw`
+      EXPLAIN (ANALYZE, BUFFERS)
+      SELECT c.id
+      FROM cameras c
+      WHERE c.is_active = true
+        AND ST_Within(
+          ST_SetSRID(ST_MakePoint(c.long::float, c.lat::float), 4326),
+          ST_MakeEnvelope(72.4, 22.9, 72.7, 23.2, 4326)
+        )
+      ORDER BY c.created_at DESC
+      LIMIT 50;
+    `;
+    const nearbyPlan: any = await prisma.$queryRaw`
+      EXPLAIN (ANALYZE, BUFFERS)
+      SELECT c.id
+      FROM cameras c
+      WHERE c.is_active = true
+        AND ST_DWithin(
+          ST_SetSRID(ST_MakePoint(c.long::float, c.lat::float), 4326)::geography,
+          ST_SetSRID(ST_MakePoint(72.5714::float, 23.0225::float), 4326)::geography,
+          3000::float
+        )
+      LIMIT 20;
+    `;
+    console.log('   [cameras bbox plan]', bboxPlan?.map((r: any) => r['QUERY PLAN']).join(' | '));
+    console.log('   [cameras nearby geography plan]', nearbyPlan?.map((r: any) => r['QUERY PLAN']).join(' | '));
+
+    // 7. Cleanup & Isolation Verification
     console.log(`🧹 Cleaning up benchmark table '${BENCHMARK_TABLE}'...`);
     await prisma.$executeRawUnsafe(`DROP TABLE IF EXISTS ${BENCHMARK_TABLE};`);
     const afterCameras = await prisma.camera.count();

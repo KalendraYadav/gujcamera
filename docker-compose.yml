@@ -93,7 +93,7 @@ services:
       # never bind 0.0.0.0 publicly. Backend containers communicate via internal Docker network (video-gateway:9997).
       - "127.0.0.1:${MEDIAMTX_API_PORT:-9997}:9997"
     environment:
-      MTX_AUTHINTERNALUSERS: '[{"user":"any","permissions":[{"action":"read"},{"action":"publish"}]},{"user":"${MEDIAMTX_API_USER:-mediamtx_admin}","pass":"${MEDIAMTX_API_PASSWORD:-mediamtx_dev_secret_2026}","permissions":[{"action":"api"}]}]'
+      MTX_AUTHINTERNALUSERS: '[{"user":"${MEDIAMTX_STREAM_PUBLISH_USER:?MEDIAMTX_STREAM_PUBLISH_USER required}","pass":"${MEDIAMTX_STREAM_PUBLISH_PASS:?MEDIAMTX_STREAM_PUBLISH_PASS required}","permissions":[{"action":"publish"},{"action":"read"}]},{"user":"${MEDIAMTX_STREAM_READ_USER:?MEDIAMTX_STREAM_READ_USER required}","pass":"${MEDIAMTX_STREAM_READ_PASS:?MEDIAMTX_STREAM_READ_PASS required}","permissions":[{"action":"read"}]},{"user":"${MEDIAMTX_API_USER:?MEDIAMTX_API_USER required}","pass":"${MEDIAMTX_API_PASSWORD:?MEDIAMTX_API_PASSWORD required}","permissions":[{"action":"api"}]}]'
     volumes:
       - ./video-gateway/mediamtx.yml:/mediamtx.yml:ro
     networks:
@@ -116,6 +116,8 @@ services:
       RETRY_INTERVAL: 3
       FIXTURES_DIR: /fixtures
       DEMO_VIDEO_SOURCE: ${DEMO_VIDEO_SOURCE:-/fixtures/demo-traffic.mp4}
+      MEDIAMTX_STREAM_PUBLISH_USER: ${MEDIAMTX_STREAM_PUBLISH_USER:-}
+      MEDIAMTX_STREAM_PUBLISH_PASS: ${MEDIAMTX_STREAM_PUBLISH_PASS:-}
     volumes:
       - ./video-gateway/fixtures:/fixtures:ro
       - ./video-gateway/stream-loop.sh:/scripts/stream-loop.sh:ro

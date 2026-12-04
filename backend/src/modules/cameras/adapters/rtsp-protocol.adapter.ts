@@ -8,6 +8,7 @@ import {
   AdapterConnectionStatus,
   StreamMetadata,
 } from './camera-protocol-adapter.interface';
+import { validateOutboundCameraUrl } from '../../../common/utils/ssrf-guard.util';
 
 @Injectable()
 export class RtspProtocolAdapter implements CameraProtocolAdapter {
@@ -57,13 +58,19 @@ export class RtspProtocolAdapter implements CameraProtocolAdapter {
     const sanitizedUrl = this.sanitizeUrl(config.endpointUrl);
 
     try {
-      const parsed = new URL(config.endpointUrl);
+      const validated = await validateOutboundCameraUrl(config.endpointUrl, {
+        allowedProtocols: ['rtsp:', 'rtsps:'],
+      });
+      const parsed = validated.url;
       const host = parsed.hostname;
-      const port = parsed.port ? parseInt(parsed.port, 10) : 554;
+      // Pin resolved IP to prevent DNS rebinding between check and socket.connect
+      const connectIp = validated.resolvedAddresses[0] || host;
+      const port = validated.port || 554;
       const path = parsed.pathname || '/';
 
       const probeOutcome = await this.executeRtspSocketProbe(
         host,
+        connectIp,
         port,
         path,
         sanitizedUrl,
@@ -101,6 +108,7 @@ export class RtspProtocolAdapter implements CameraProtocolAdapter {
    */
   private executeRtspSocketProbe(
     host: string,
+    connectIp: string,
     port: number,
     path: string,
     sanitizedUrl: string,
@@ -161,7 +169,7 @@ export class RtspProtocolAdapter implements CameraProtocolAdapter {
       let currentStep = 'OPTIONS';
       let publicVerbs = '';
 
-      socket.connect(port, host, () => {
+      socket.connect(port, connectIp, () => {
         // Step 1: Query capabilities via RFC 2326 OPTIONS
         const optionsRequest =
           `OPTIONS rtsp://${host}:${port}${path} RTSP/1.0\r\n` +

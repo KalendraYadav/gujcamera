@@ -18,14 +18,12 @@ export class RolesGuard implements CanActivate {
 
     const { user } = context.switchToHttp().getRequest();
     if (!user || !user.role) {
-      throw new ForbiddenException('Access denied: user role is undefined');
+      throw new ForbiddenException('Access denied: authentication context missing');
     }
 
     const hasRole = requiredRoles.includes(user.role) || user.role === 'SUPER_ADMIN';
     if (!hasRole) {
-      throw new ForbiddenException(
-        `Access denied: required role (${requiredRoles.join(', ')}) not met by current user role (${user.role})`,
-      );
+      throw new ForbiddenException('Access denied: insufficient permissions');
     }
 
     return true;

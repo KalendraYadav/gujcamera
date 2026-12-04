@@ -4,6 +4,8 @@ import '@/styles/globals.css';
 import { AuthProvider } from '@/lib/auth/context';
 import { NavigationProvider } from '@/lib/navigation/context';
 
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
@@ -13,8 +15,31 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'NETRAVA Unified CCTV Intelligence Platform',
-  description: 'Mission-critical CCTV Federation, ANPR, Vehicle Intelligence, and Real-Time Alert Command Center',
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: 'NETRAVA Unified CCTV Intelligence Platform',
+    template: '%s | NETRAVA',
+  },
+  description:
+    'Mission-critical CCTV federation, ANPR analytics, and institutional traffic command platform.',
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'NETRAVA',
+    title: 'NETRAVA Unified CCTV Intelligence Platform',
+    description:
+      'Unified CCTV federation and real-time command portal for authorized law enforcement personnel.',
+  },
+  twitter: {
+    card: 'summary',
+    title: 'NETRAVA Unified CCTV Intelligence Platform',
+    description:
+      'Unified CCTV federation and real-time command portal for authorized law enforcement personnel.',
+  },
 };
 
 export default function RootLayout({

@@ -68,6 +68,26 @@ export class CameraStreamDto {
   }
 }
 
+export class CameraCredentialsDto {
+  @ApiPropertyOptional({ description: 'Camera device username' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(128)
+  username?: string;
+
+  @ApiPropertyOptional({ description: 'Camera device password' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(256)
+  password?: string;
+
+  @ApiPropertyOptional({ description: 'Bearer or vendor API token' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(1024)
+  token?: string;
+}
+
 export class CreateCameraDto {
   @ApiProperty({ description: 'Human-readable identifier / name of CCTV camera', example: 'CAM-AHM-06: Iscon Crossroad Junction' })
   @IsString()
@@ -134,13 +154,14 @@ export class CreateCameraDto {
   @Type(() => CameraStreamDto)
   stream?: CameraStreamDto;
 
-  @ApiPropertyOptional({ description: 'Optional credentials to be encrypted and stored in secure vault' })
+  @ApiPropertyOptional({
+    type: () => CameraCredentialsDto,
+    description: 'Optional credentials to be encrypted and stored in secure vault',
+  })
   @IsOptional()
-  credentials?: {
-    username?: string;
-    password?: string;
-    token?: string;
-  };
+  @ValidateNested()
+  @Type(() => CameraCredentialsDto)
+  credentials?: CameraCredentialsDto;
 
   get resolvedDepartmentId(): string {
     return (this.department_id || this.departmentId)!;

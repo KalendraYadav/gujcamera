@@ -44,6 +44,10 @@ export default function CameraRegistryPage() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const isRefreshingRef = React.useRef<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [cursorHistory, setCursorHistory] = useState<Array<string | undefined>>([undefined]);
+  const [pageIndex, setPageIndex] = useState<number>(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [totalCamerasCount, setTotalCamerasCount] = useState<number>(0);
 
   // Filters
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -52,6 +56,8 @@ export default function CameraRegistryPage() {
   const [cityFilter, setCityFilter] = useState<string>('ALL');
   const [deptFilter, setDeptFilter] = useState<string>('ALL');
   const [sourceTypeFilter, setSourceTypeFilter] = useState<string>('ALL');
+
+  const currentCursor = cursorHistory[pageIndex];
 
   const fetchRegistryData = useCallback(async () => {
     // Prevent duplicate concurrent refresh requests
@@ -63,11 +69,13 @@ export default function CameraRegistryPage() {
     try {
       // Parallel fetch of camera list and health summary
       const [camerasRes, summaryRes] = await Promise.all([
-        camerasApi.getCameras({ limit: 100 }),
+        camerasApi.getCameras({ limit: 50, ...(currentCursor ? { cursor: currentCursor } : {}) }),
         camerasApi.getCameraHealthSummary(),
       ]);
 
       setCameras(camerasRes.data);
+      setNextCursor(camerasRes.pagination?.next_cursor || null);
+      setTotalCamerasCount(camerasRes.pagination?.total ?? camerasRes.data.length);
       setHealthSummary(summaryRes);
 
       // Keep selected camera synced if one is currently inspected
@@ -83,7 +91,7 @@ export default function CameraRegistryPage() {
       setIsRefreshing(false);
       isRefreshingRef.current = false;
     }
-  }, []);
+  }, [currentCursor]);
 
   useEffect(() => {
     fetchRegistryData();
@@ -816,6 +824,51 @@ export default function CameraRegistryPage() {
                 })}
               </tbody>
             </table>
+
+            {/* Keyset Cursor Pagination Controls */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '12px 16px',
+                borderTop: '1px solid var(--border-subtle)',
+                fontSize: 'var(--text-xs)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>
+                Page {pageIndex + 1} · Showing {filteredCameras.length} of {totalCamerasCount} cameras
+              </span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={pageIndex === 0 || isRefreshing}
+                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                  style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!nextCursor || isRefreshing}
+                  onClick={() => {
+                    if (!nextCursor) return;
+                    setCursorHistory((prev) => {
+                      const next = prev.slice(0, pageIndex + 1);
+                      next.push(nextCursor);
+                      return next;
+                    });
+                    setPageIndex((p) => p + 1);
+                  }}
+                  style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

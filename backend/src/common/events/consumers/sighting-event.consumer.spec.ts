@@ -751,6 +751,32 @@ describe('SightingEventConsumer & Phase 5 Event Pipeline Validation', () => {
       );
     });
 
+    it('acknowledges and drops messages that throw Prisma UUID deserialization error to prevent infinite retry', async () => {
+      const badUuidMessage = {
+        id: '1700000000019-0',
+        fields: {
+          data: JSON.stringify(createMockPayload({ sighting_id: 'bench-sighting-1' })),
+        },
+      };
+
+      prismaMock.vehicleSighting.findUnique.mockRejectedValueOnce(
+        new Error(
+          'Inconsistent column data: Error creating UUID, invalid character: expected an optional prefix of `urn:uuid:` followed by [0-9a-fA-F-], found `n` at 3.',
+        ),
+      );
+
+      const success = await consumer.processStreamMessage(badUuidMessage);
+
+      expect(success).toBe(false);
+      expect(consumer.totalProcessingErrors).toBe(1);
+      expect(consumer.totalDeadLettersDropped).toBe(1);
+      expect(redisClientMock.ack).toHaveBeenCalledWith(
+        consumer.streamName,
+        consumer.consumerGroup,
+        '1700000000019-0',
+      );
+    });
+
     it('handles empty pending list safely without errors', async () => {
       consumer.isRunning = true;
       redisClientMock.autoClaim.mockResolvedValueOnce({

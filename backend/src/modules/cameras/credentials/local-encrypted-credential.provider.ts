@@ -178,14 +178,16 @@ export class LocalEncryptedCredentialProvider implements ICredentialStore, OnMod
     cameraId: string,
     payload: CredentialPayload,
     type: CredentialType = CredentialType.BASIC_AUTH,
+    tx?: any,
   ): Promise<StoredCredentialMetadata> {
-    if (!this.prisma) {
+    const db = tx || this.prisma;
+    if (!db) {
       throw new Error('PrismaService is required for database-backed credential storage');
     }
 
     const { ciphertext, iv, authTag, keyVersion } = this.encryptPayload(cameraId, payload);
 
-    const record = await this.prisma.cameraCredential.upsert({
+    const record = await db.cameraCredential.upsert({
       where: { cameraId },
       create: {
         cameraId,

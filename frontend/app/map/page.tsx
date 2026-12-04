@@ -1,10 +1,32 @@
 'use client';
 
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { MapPin, Info, Shield } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
-import { GisCameraMap } from '@/components/cameras/GisCameraMap';
 import { useAuth } from '@/lib/auth/context';
+
+const GisCameraMap = dynamic(
+  () => import('@/components/cameras/GisCameraMap').then((mod) => mod.GisCameraMap),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        className="netrava-card"
+        style={{
+          flex: 1,
+          minHeight: '600px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--text-muted)',
+        }}
+      >
+        Initializing GIS Map Engine...
+      </div>
+    ),
+  },
+);
 
 export default function GisMapPage() {
   const { user } = useAuth();

@@ -155,7 +155,7 @@ export default function FleetAdminPage() {
     } else if (newProtocol === 'ONVIF') {
       setStreamUrl('http://localhost:8555/onvif/device_service');
       setUsername('admin');
-      setPassword('GujaratPolice@2026');
+      setPassword('');
       const onvifConn = connectors.find((c) => c.adapter_type.includes('ONVIF'));
       if (onvifConn) setConnectorId(onvifConn.id);
     }
@@ -653,7 +653,7 @@ export default function FleetAdminPage() {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 'var(--space-3)' }}>
+                <div className="responsive-grid-4">
                   <div>
                     <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', marginBottom: 'var(--space-1)', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>Zone</label>
                     <input

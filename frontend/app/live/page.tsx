@@ -232,12 +232,10 @@ function LiveMonitoringContent() {
 
       {/* Main Monitoring Body (Split View) */}
       <div
+        className="responsive-split-live"
         style={{
           flex: 1,
-          display: 'grid',
-          gridTemplateColumns: '1fr 340px',
           overflow: 'hidden',
-          gap: '14px',
         }}
       >
         {/* Left Column: Video Viewport & Telemetry */}

@@ -462,6 +462,52 @@ export class RedisStreamClient implements OnModuleDestroy {
     }
   }
 
+  /**
+   * Atomically set key only if it does not already exist (NX) with expiry (EX).
+   * Returns true if lock/key was acquired, false if key already exists, null if Redis unavailable.
+   */
+  async setNxEx(key: string, value: string, ttlSeconds: number): Promise<boolean | null> {
+    if (!this.client || !this.isConnected) return null;
+    try {
+      const res = await this.client.set(key, value, 'EX', ttlSeconds, 'NX');
+      return res === 'OK';
+    } catch (err: any) {
+      this.logger.error(`Error running SET NX EX on ${key}: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Atomically increment counter and ensure expiry window on first hit.
+   * Returns current count or null if Redis unavailable.
+   */
+  async incrWithExpiry(key: string, ttlSeconds: number): Promise<number | null> {
+    if (!this.client || !this.isConnected) return null;
+    try {
+      const count = await this.client.incr(key);
+      if (count === 1 && ttlSeconds > 0) {
+        await this.client.expire(key, ttlSeconds);
+      }
+      return count;
+    } catch (err: any) {
+      this.logger.error(`Error running INCR on ${key}: ${err.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Delete key from Redis
+   */
+  async del(key: string): Promise<number> {
+    if (!this.client || !this.isConnected) return 0;
+    try {
+      return await this.client.del(key);
+    } catch (err: any) {
+      this.logger.error(`Error deleting key ${key}: ${err.message}`);
+      return 0;
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client) {
       try {

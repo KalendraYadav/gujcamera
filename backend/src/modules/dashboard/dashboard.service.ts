@@ -17,7 +17,7 @@ import { SightingEventConsumer } from '../../common/events/consumers/sighting-ev
 import { MediaGatewayService } from '../cameras/media-gateway.service';
 import { CamerasService } from '../cameras/cameras.service';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import { OperationalStatus, AlertSeverity, AlertStatus } from '@prisma/client';
+import { OperationalStatus, AlertSeverity, AlertStatus, Prisma } from '@prisma/client';
 
 export interface SystemHealthState {
   database: 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE';
@@ -129,6 +129,8 @@ const CANONICAL_JURISDICTIONS = [
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
+  private readonly summaryCache = new Map<string, { expiresAt: number; payload: OperationalSummaryResponse }>();
+  private static readonly SUMMARY_CACHE_TTL_MS = 10000;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -139,18 +141,65 @@ export class DashboardService {
   ) {}
 
   /**
-   * Aggregate operational intelligence summary across all modules
+   * Aggregate operational intelligence summary across all modules using database-side SQL aggregations
+   * and strict department/role-scoped caching.
    */
   async getOperationalSummary(user: AuthenticatedUser): Promise<OperationalSummaryResponse> {
-    const timestamp = new Date().toISOString();
+    const isGlobalRole = user?.role === 'SUPER_ADMIN' || user?.role === 'SYSTEM_AUDITOR';
+    const scopedDeptId = !isGlobalRole && user?.departmentId ? user.departmentId : undefined;
+    const cacheKey = `gujcamera:dashboard:summary:${user?.role || 'ANON'}:${scopedDeptId || 'GLOBAL'}`;
 
-    // 1. Parallel Subsystem Checks & Aggregations
+    const timestamp = new Date().toISOString();
+    const useSqlAgg = typeof (this.prisma as any).$queryRaw === 'function';
+    const allowCache = process.env.NODE_ENV !== 'test';
+
+    let cachedDbSlice: Omit<OperationalSummaryResponse, 'timestamp' | 'system'> | null = null;
+    if (allowCache) {
+      const cachedMem = this.summaryCache.get(cacheKey);
+      if (cachedMem && cachedMem.expiresAt > Date.now()) {
+        const { timestamp: _t, system: _s, ...slice } = cachedMem.payload;
+        cachedDbSlice = slice;
+      } else if (this.redisClient && typeof this.redisClient.get === 'function') {
+        try {
+          const cachedRedis = await this.redisClient.get(cacheKey);
+          if (cachedRedis) {
+            const parsed = JSON.parse(cachedRedis) as OperationalSummaryResponse;
+            if (parsed && parsed.cameras && parsed.alerts && parsed.jurisdictions) {
+              this.summaryCache.set(cacheKey, {
+                expiresAt: Date.now() + DashboardService.SUMMARY_CACHE_TTL_MS,
+                payload: parsed,
+              });
+              const { timestamp: _t, system: _s, ...slice } = parsed;
+              cachedDbSlice = slice;
+            }
+          }
+        } catch {
+          // Proceed with live query if cache read fails
+        }
+      }
+    }
+
+    const alertDeptScope = scopedDeptId
+      ? {
+          OR: [
+            { sighting: { camera: { departmentId: scopedDeptId } } },
+            { watchlistEntry: { watchlist: { departmentId: scopedDeptId } } },
+          ],
+        }
+      : {};
+    const sightingDeptScope = scopedDeptId ? { camera: { departmentId: scopedDeptId } } : {};
+    const watchlistDeptScope = scopedDeptId ? { departmentId: scopedDeptId } : {};
+
+    // 1. Live Subsystem Checks (never cached so AI/Gateway/DB outages surface immediately) +
+    //    SQL Aggregations (skipped when DB slice cache hit)
     const [
       dbHealthRes,
       redisHealthyRes,
       mediaGatewayRes,
       cameraHealthRes,
-      camerasWithLocRes,
+      jurisdictionCameraAggRes,
+      jurisdictionAlertAggRes,
+      camerasFallbackRes,
       activeAlertsCountRes,
       criticalAlertsCountRes,
       highAlertsCountRes,
@@ -161,59 +210,118 @@ export class DashboardService {
       recentSightingsRes,
       recentAuditLogsRes,
     ] = await Promise.allSettled([
-      // Database health
       this.prisma.checkHealth(),
-      // Redis health
       this.redisClient ? this.redisClient.isHealthy() : Promise.resolve(false),
-      // MediaMTX Gateway health
       this.mediaGatewayService ? this.mediaGatewayService.checkHealth(1500) : Promise.resolve({ isHealthy: false }),
-      // Camera health counts
-      this.camerasService
-        ? this.camerasService.getCameraHealthSummary()
+      cachedDbSlice
+        ? Promise.resolve({
+            total_cameras: cachedDbSlice.cameras.total,
+            online: cachedDbSlice.cameras.online,
+            degraded: cachedDbSlice.cameras.degraded,
+            offline: cachedDbSlice.cameras.offline,
+            error: cachedDbSlice.cameras.error,
+          })
+        : this.camerasService
+        ? this.camerasService.getCameraHealthSummary(user)
         : Promise.resolve({ total_cameras: 0, online: 0, degraded: 0, offline: 0, error: 0 }),
-      // All cameras with location for jurisdiction mapping
-      this.prisma.camera.findMany({
-        where: { isActive: true },
-        select: {
-          id: true,
-          name: true,
-          operationalStatus: true,
-          location: { select: { district: true, address: true } },
-          _count: {
+      !cachedDbSlice && useSqlAgg
+        ? this.prisma.$queryRaw<Array<{ district: string | null; total_cameras: bigint | number; online_cameras: bigint | number; sightings_count: bigint | number }>>`
+            SELECT
+              CASE
+                WHEN UPPER(c.name) LIKE '%EXPRESSWAY%' OR UPPER(COALESCE(l.address, '')) LIKE '%EXPRESSWAY%' OR UPPER(c.name) LIKE '%CORRIDOR%'
+                  THEN 'NE-1 Expressway Corridor'
+                ELSE COALESCE(NULLIF(TRIM(l.district), ''), 'Gujarat')
+              END AS district,
+              COUNT(*)::bigint AS total_cameras,
+              COUNT(*) FILTER (WHERE c.operational_status = 'ONLINE')::bigint AS online_cameras,
+              COALESCE((
+                SELECT COUNT(*)::bigint
+                FROM vehicle_sightings vs
+                INNER JOIN cameras c2 ON c2.id = vs.camera_id
+                LEFT JOIN locations l2 ON l2.camera_id = c2.id
+                WHERE (
+                  CASE
+                    WHEN UPPER(c2.name) LIKE '%EXPRESSWAY%' OR UPPER(COALESCE(l2.address, '')) LIKE '%EXPRESSWAY%' OR UPPER(c2.name) LIKE '%CORRIDOR%'
+                      THEN 'NE-1 Expressway Corridor'
+                    ELSE COALESCE(NULLIF(TRIM(l2.district), ''), 'Gujarat')
+                  END
+                ) = (
+                  CASE
+                    WHEN UPPER(c.name) LIKE '%EXPRESSWAY%' OR UPPER(COALESCE(l.address, '')) LIKE '%EXPRESSWAY%' OR UPPER(c.name) LIKE '%CORRIDOR%'
+                      THEN 'NE-1 Expressway Corridor'
+                    ELSE COALESCE(NULLIF(TRIM(l.district), ''), 'Gujarat')
+                  END
+                )
+                ${scopedDeptId ? Prisma.sql`AND c2.department_id = ${scopedDeptId}::uuid` : Prisma.empty}
+              ), 0)::bigint AS sightings_count
+            FROM cameras c
+            LEFT JOIN locations l ON l.camera_id = c.id
+            WHERE c.is_active = true
+              ${scopedDeptId ? Prisma.sql`AND c.department_id = ${scopedDeptId}::uuid` : Prisma.empty}
+            GROUP BY 1
+          `
+        : Promise.resolve(null),
+      useSqlAgg
+        ? this.prisma.$queryRaw<Array<{ district: string | null; active_alerts: bigint | number }>>`
+            SELECT
+              CASE
+                WHEN UPPER(c.name) LIKE '%EXPRESSWAY%' OR UPPER(COALESCE(l.address, '')) LIKE '%EXPRESSWAY%' OR UPPER(c.name) LIKE '%CORRIDOR%'
+                  THEN 'NE-1 Expressway Corridor'
+                ELSE COALESCE(NULLIF(TRIM(l.district), ''), 'Gujarat')
+              END AS district,
+              COUNT(*)::bigint AS active_alerts
+            FROM alerts a
+            INNER JOIN vehicle_sightings vs ON vs.id = a.source_sighting_id
+            INNER JOIN cameras c ON c.id = vs.camera_id
+            LEFT JOIN locations l ON l.camera_id = c.id
+            WHERE a.status IN ('NEW', 'ACKNOWLEDGED', 'INVESTIGATING')
+              ${scopedDeptId ? Prisma.sql`AND c.department_id = ${scopedDeptId}::uuid` : Prisma.empty}
+            GROUP BY 1
+          `
+        : Promise.resolve(null),
+      !useSqlAgg
+        ? this.prisma.camera.findMany({
+            where: { isActive: true, ...(scopedDeptId ? { departmentId: scopedDeptId } : {}) },
+            take: 1000,
             select: {
-              sightings: true,
+              id: true,
+              name: true,
+              operationalStatus: true,
+              location: { select: { district: true, address: true } },
+              _count: { select: { sightings: true } },
             },
-          },
+          })
+        : Promise.resolve(null),
+      this.prisma.alert.count({
+        where: {
+          status: { in: [AlertStatus.NEW, AlertStatus.ACKNOWLEDGED, AlertStatus.INVESTIGATING] },
+          ...alertDeptScope,
         },
       }),
-      // Active Alerts Total
-      this.prisma.alert.count({
-        where: { status: { in: [AlertStatus.NEW, AlertStatus.ACKNOWLEDGED, AlertStatus.INVESTIGATING] } },
-      }),
-      // Critical Alerts
       this.prisma.alert.count({
         where: {
           status: { in: [AlertStatus.NEW, AlertStatus.ACKNOWLEDGED, AlertStatus.INVESTIGATING] },
           severity: AlertSeverity.CRITICAL,
+          ...alertDeptScope,
         },
       }),
-      // High Alerts
       this.prisma.alert.count({
         where: {
           status: { in: [AlertStatus.NEW, AlertStatus.ACKNOWLEDGED, AlertStatus.INVESTIGATING] },
           severity: AlertSeverity.HIGH,
+          ...alertDeptScope,
         },
       }),
-      // Medium Alerts
       this.prisma.alert.count({
         where: {
           status: { in: [AlertStatus.NEW, AlertStatus.ACKNOWLEDGED, AlertStatus.INVESTIGATING] },
           severity: AlertSeverity.MEDIUM,
+          ...alertDeptScope,
         },
       }),
-      // Recent Alerts (Top 6)
       this.prisma.alert.findMany({
         take: 6,
+        where: alertDeptScope,
         orderBy: { ts: 'desc' },
         include: {
           sighting: {
@@ -226,13 +334,16 @@ export class DashboardService {
           watchlistEntry: true,
         },
       }),
-      // Watchlists total
-      this.prisma.watchlist.count(),
-      // Active Watchlist entries
-      this.prisma.watchlistEntry.count({ where: { active: true } }),
-      // Recent CCTV Sightings (Top 8)
+      this.prisma.watchlist.count({ where: watchlistDeptScope }),
+      this.prisma.watchlistEntry.count({
+        where: {
+          active: true,
+          ...(scopedDeptId ? { watchlist: { departmentId: scopedDeptId } } : {}),
+        },
+      }),
       this.prisma.vehicleSighting.findMany({
         take: 8,
+        where: sightingDeptScope,
         orderBy: { ts: 'desc' },
         include: {
           camera: {
@@ -243,7 +354,6 @@ export class DashboardService {
           },
         },
       }),
-      // Recent Audit Logs (Top 6)
       this.prisma.auditLog.findMany({
         take: 6,
         orderBy: { ts: 'desc' },
@@ -382,69 +492,136 @@ export class DashboardService {
       is_watchlisted: Array.isArray(s.alerts) && s.alerts.length > 0,
     }));
 
-    // 7. Resolve Jurisdiction Activity
-    const allCameras = camerasWithLocRes.status === 'fulfilled' ? camerasWithLocRes.value : [];
-    const cameraCityMap = new Map<string, string>(); // cameraId -> jurisdiction id
-
-    // Dynamically discover any registered districts from camera records beyond canonical fixtures
-    const canonicalNames = new Set(CANONICAL_JURISDICTIONS.map((j) => j.name.toUpperCase()));
-    const discoveredDistricts = new Set<string>();
-    for (const c of allCameras) {
-      const dist = c.location?.district?.trim();
-      const nameUpper = (c.name || '').toUpperCase();
-      const addrUpper = (c.location?.address || '').toUpperCase();
-      const isExpressway = nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY') || nameUpper.includes('CORRIDOR');
-      if (dist && !isExpressway && !canonicalNames.has(dist.toUpperCase())) {
-        discoveredDistricts.add(dist);
-      }
+    if (cachedDbSlice) {
+      return {
+        timestamp,
+        system,
+        ...cachedDbSlice,
+      };
     }
 
-    const allJurisdictionTargets = [
-      ...CANONICAL_JURISDICTIONS,
-      ...Array.from(discoveredDistricts).map((dist) => ({
-        id: dist.toLowerCase().replace(/[^a-z0-9]/g, '-'),
-        name: dist,
-        code: dist.substring(0, 3).toUpperCase(),
-      })),
-    ];
+    // 7. Resolve Jurisdiction Activity (SQL-aggregated in production; fallback for mock Prisma in isolated specs)
+    const canonicalNames = new Set(CANONICAL_JURISDICTIONS.map((j) => j.name.toUpperCase()));
+    let jurisdictions: JurisdictionSummaryItem[] = [];
 
-    const jurisdictions: JurisdictionSummaryItem[] = allJurisdictionTargets.map((j) => {
-      // Find matching cameras
-      const matchingCameras = allCameras.filter((c) => {
+    const sqlCamRows =
+      jurisdictionCameraAggRes.status === 'fulfilled' && Array.isArray(jurisdictionCameraAggRes.value)
+        ? jurisdictionCameraAggRes.value
+        : null;
+    const sqlAlertRows =
+      jurisdictionAlertAggRes.status === 'fulfilled' && Array.isArray(jurisdictionAlertAggRes.value)
+        ? jurisdictionAlertAggRes.value
+        : null;
+
+    if (sqlCamRows) {
+      const camAggMap = new Map<string, { total: number; online: number; sightings: number }>();
+      const alertAggMap = new Map<string, number>();
+      const discoveredDistricts = new Set<string>();
+
+      for (const row of sqlCamRows) {
+        const dist = (row.district || 'Gujarat').trim();
+        const keyUpper = dist.toUpperCase();
+        camAggMap.set(keyUpper, {
+          total: Number(row.total_cameras || 0),
+          online: Number(row.online_cameras || 0),
+          sightings: Number(row.sightings_count || 0),
+        });
+        if (!canonicalNames.has(keyUpper) && dist !== 'NE-1 Expressway Corridor') {
+          discoveredDistricts.add(dist);
+        }
+      }
+
+      if (sqlAlertRows) {
+        for (const row of sqlAlertRows) {
+          const dist = (row.district || 'Gujarat').trim().toUpperCase();
+          alertAggMap.set(dist, (alertAggMap.get(dist) || 0) + Number(row.active_alerts || 0));
+        }
+      }
+
+      const allJurisdictionTargets = [
+        ...CANONICAL_JURISDICTIONS,
+        ...Array.from(discoveredDistricts).map((dist) => ({
+          id: dist.toLowerCase().replace(/[^a-z0-9]/g, '-'),
+          name: dist,
+          code: dist.substring(0, 3).toUpperCase(),
+        })),
+      ];
+
+      jurisdictions = allJurisdictionTargets.map((j) => {
+        const lookupKey = j.name.toUpperCase();
+        const camStats = camAggMap.get(lookupKey) || { total: 0, online: 0, sightings: 0 };
+        return {
+          id: j.id,
+          name: j.name,
+          code: j.code,
+          total_cameras: camStats.total,
+          online_cameras: camStats.online,
+          active_alerts: alertAggMap.get(lookupKey) || 0,
+          recent_sightings: camStats.sightings,
+        };
+      });
+    } else {
+      const allCameras =
+        camerasFallbackRes.status === 'fulfilled' && Array.isArray(camerasFallbackRes.value)
+          ? camerasFallbackRes.value
+          : [];
+      const cameraCityMap = new Map<string, string>();
+      const discoveredDistricts = new Set<string>();
+      for (const c of allCameras) {
+        const dist = c.location?.district?.trim();
         const nameUpper = (c.name || '').toUpperCase();
         const addrUpper = (c.location?.address || '').toUpperCase();
-        const distUpper = (c.location?.district || '').toUpperCase();
+        const isExpressway =
+          nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY') || nameUpper.includes('CORRIDOR');
+        if (dist && !isExpressway && !canonicalNames.has(dist.toUpperCase())) {
+          discoveredDistricts.add(dist);
+        }
+      }
 
-        if (j.id === 'expressway') {
-          return nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY') || nameUpper.includes('CORRIDOR');
-        }
-        if (nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY')) {
-          return false; // Assigned to expressway
-        }
-        return distUpper === j.name.toUpperCase();
+      const allJurisdictionTargets = [
+        ...CANONICAL_JURISDICTIONS,
+        ...Array.from(discoveredDistricts).map((dist) => ({
+          id: dist.toLowerCase().replace(/[^a-z0-9]/g, '-'),
+          name: dist,
+          code: dist.substring(0, 3).toUpperCase(),
+        })),
+      ];
+
+      jurisdictions = allJurisdictionTargets.map((j) => {
+        const matchingCameras = allCameras.filter((c) => {
+          const nameUpper = (c.name || '').toUpperCase();
+          const addrUpper = (c.location?.address || '').toUpperCase();
+          const distUpper = (c.location?.district || '').toUpperCase();
+
+          if (j.id === 'expressway') {
+            return nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY') || nameUpper.includes('CORRIDOR');
+          }
+          if (nameUpper.includes('EXPRESSWAY') || addrUpper.includes('EXPRESSWAY')) {
+            return false;
+          }
+          return distUpper === j.name.toUpperCase();
+        });
+
+        matchingCameras.forEach((c) => cameraCityMap.set(c.id, j.id));
+
+        const onlineCount = matchingCameras.filter((c) => c.operationalStatus === OperationalStatus.ONLINE).length;
+        const sightingsCount = matchingCameras.reduce((acc, c) => acc + (c._count?.sightings || 0), 0);
+        const matchingAlerts = rawAlerts.filter((a) => {
+          const camId = a.sighting?.cameraId;
+          return camId && cameraCityMap.get(camId) === j.id;
+        }).length;
+
+        return {
+          id: j.id,
+          name: j.name,
+          code: j.code,
+          total_cameras: matchingCameras.length,
+          online_cameras: onlineCount,
+          active_alerts: matchingAlerts,
+          recent_sightings: sightingsCount,
+        };
       });
-
-      matchingCameras.forEach((c) => cameraCityMap.set(c.id, j.id));
-
-      const onlineCount = matchingCameras.filter((c) => c.operationalStatus === OperationalStatus.ONLINE).length;
-      const sightingsCount = matchingCameras.reduce((acc, c) => acc + (c._count?.sightings || 0), 0);
-
-      // Count active alerts whose sighting camera is in this jurisdiction
-      const matchingAlerts = rawAlerts.filter((a) => {
-        const camId = a.sighting?.cameraId;
-        return camId && cameraCityMap.get(camId) === j.id;
-      }).length;
-
-      return {
-        id: j.id,
-        name: j.name,
-        code: j.code,
-        total_cameras: matchingCameras.length,
-        online_cameras: onlineCount,
-        active_alerts: matchingAlerts,
-        recent_sightings: sightingsCount,
-      };
-    });
+    }
 
     // 8. Resolve Recent Investigation Events
     const rawAuditLogs = recentAuditLogsRes.status === 'fulfilled' ? recentAuditLogsRes.value : [];
@@ -462,7 +639,7 @@ export class DashboardService {
       };
     });
 
-    return {
+    const response: OperationalSummaryResponse = {
       timestamp,
       system,
       cameras,
@@ -488,5 +665,22 @@ export class DashboardService {
       disclaimer:
         'NETRAVA correlates discrete CCTV sightings using timestamps, camera locations and observed vehicle identifiers. Metrics reflect configured prototype and research sources, not nationwide deployment.',
     };
+
+    if (this.summaryCache.size > 500) {
+      this.summaryCache.clear();
+    }
+    this.summaryCache.set(cacheKey, {
+      expiresAt: Date.now() + DashboardService.SUMMARY_CACHE_TTL_MS,
+      payload: response,
+    });
+    if (this.redisClient && typeof this.redisClient.set === 'function') {
+      void this.redisClient.set(
+        cacheKey,
+        JSON.stringify(response),
+        Math.ceil(DashboardService.SUMMARY_CACHE_TTL_MS / 1000),
+      );
+    }
+
+    return response;
   }
 }

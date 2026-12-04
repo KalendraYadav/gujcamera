@@ -42,8 +42,8 @@ class MinioEvidenceVault:
     def __init__(
         self,
         endpoint: str = "localhost:9000",
-        access_key: str = "minio_admin",
-        secret_key: str = "minio_dev_secret_2026",
+        access_key: str = "",
+        secret_key: str = "",
         bucket_name: str = "police-evidence-vault",
         secure: bool = False,
     ):
@@ -73,6 +73,11 @@ class MinioEvidenceVault:
         """Initialize the underlying Minio client if the SDK is available"""
         if not MINIO_SDK_AVAILABLE:
             logger.warning("MinIO Python SDK ('minio') is not installed. Storage operations will degrade gracefully.")
+            return
+
+        if not self.access_key or not self.secret_key:
+            logger.warning("MinIO credentials are not configured; evidence storage client disabled.")
+            self._client = None
             return
 
         try:

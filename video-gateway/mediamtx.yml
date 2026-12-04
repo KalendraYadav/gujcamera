@@ -25,17 +25,13 @@ api: yes
 apiAddress: :9997
 metrics: no
 
-# Authentication Configuration (Restricts control plane API port 9997)
+# Authentication Configuration (Enforced via MTX_AUTHINTERNALUSERS env override in deployment)
+# Fail-closed baseline: zero anonymous publish or read permissions; zero embedded plaintext secrets.
 authMethod: internal
 authInternalUsers:
-  # Allow streaming and viewing of RTSP/HLS streams without authentication
-  - user: any
-    permissions:
-      - action: read
-      - action: publish
-  # Secure control plane API (port 9997) restricted to authorized backend components
+  # Default fail-closed placeholder entry; real credentials MUST be supplied via MTX_AUTHINTERNALUSERS
   - user: mediamtx_admin
-    pass: mediamtx_dev_secret_2026
+    pass: "${MEDIAMTX_API_PASSWORD}"
     permissions:
       - action: api
 

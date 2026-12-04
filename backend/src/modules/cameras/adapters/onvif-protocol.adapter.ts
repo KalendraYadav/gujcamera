@@ -11,6 +11,7 @@ import {
   StreamMetadata,
   DiscoveredDeviceInfo,
 } from './camera-protocol-adapter.interface';
+import { validateOutboundCameraUrl } from '../../../common/utils/ssrf-guard.util';
 
 @Injectable()
 export class OnvifProtocolAdapter implements CameraProtocolAdapter {
@@ -60,7 +61,11 @@ export class OnvifProtocolAdapter implements CameraProtocolAdapter {
     const sanitizedUrl = this.sanitizeUrl(config.endpointUrl);
 
     try {
-      const parsedUrl = new URL(config.endpointUrl);
+      const validated = await validateOutboundCameraUrl(config.endpointUrl, {
+        allowedProtocols: ['http:', 'https:'],
+      });
+      const parsedUrl = validated.url;
+      const pinnedIp = validated.resolvedAddresses[0];
       // Default to /onvif/device_service if path is root or empty
       if (!parsedUrl.pathname || parsedUrl.pathname === '/') {
         parsedUrl.pathname = '/onvif/device_service';
@@ -73,6 +78,7 @@ export class OnvifProtocolAdapter implements CameraProtocolAdapter {
         soapEnvelope,
         'http://www.onvif.org/ver10/device/wsdl/GetDeviceInformation',
         timeoutMs,
+        pinnedIp,
       );
 
       const latencyMs = Date.now() - startTime;
@@ -134,6 +140,7 @@ export class OnvifProtocolAdapter implements CameraProtocolAdapter {
           streamUriEnvelope,
           'http://www.onvif.org/ver10/media/wsdl/GetStreamUri',
           timeoutMs,
+          pinnedIp,
         );
         if (mediaResult.statusCode === 200 && mediaResult.body) {
           streamUri = this.parseStreamUri(mediaResult.body);
@@ -268,17 +275,19 @@ export class OnvifProtocolAdapter implements CameraProtocolAdapter {
     soapXml: string,
     action: string,
     timeoutMs: number,
+    pinnedIp?: string,
   ): Promise<{ statusCode: number; body: string }> {
     return new Promise((resolve, reject) => {
       const isHttps = targetUrl.protocol === 'https:';
       const transport = isHttps ? https : http;
 
-      const options = {
-        hostname: targetUrl.hostname,
+      const options: http.RequestOptions = {
+        hostname: pinnedIp || targetUrl.hostname,
         port: targetUrl.port || (isHttps ? 443 : 80),
         path: targetUrl.pathname + targetUrl.search,
         method: 'POST',
         headers: {
+          Host: targetUrl.host,
           'Content-Type': `application/soap+xml; charset=utf-8; action="${action}"`,
           'Content-Length': Buffer.byteLength(soapXml, 'utf8'),
           'User-Agent': 'GujCamera-OnvifAdapter/1.0',

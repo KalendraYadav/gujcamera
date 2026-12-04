@@ -4,8 +4,10 @@ Unified CCTV Intelligence Platform — Gujarat Police Innovation Challenge 2026
 """
 
 import logging
+import queue
 import signal
 import sys
+import threading
 import time
 from typing import List, Optional
 
@@ -30,7 +32,10 @@ class WorkerApp:
     def __init__(self):
         self.settings = settings
         self._is_running = False
-
+        self._stop_event = threading.Event()
+        self._telemetry_redis = None
+        self._inference_queue: queue.Queue = queue.Queue(maxsize=self.settings.INFERENCE_QUEUE_MAXSIZE)
+        self._inference_thread: Optional[threading.Thread] = None
 
         # Initialize Phase 3C Detection Pipeline
         vehicle_detector = YoloVehicleDetector(
@@ -44,20 +49,39 @@ class WorkerApp:
             device=self.settings.INFERENCE_DEVICE,
         )
 
-        # Initialize Phase 3D OCR Engine
+        # Initialize Phase 3D OCR Engine (never fall back silently to synthetic plates unless explicitly enabled)
         ocr_engine = None
         if self.settings.OCR_ENABLED:
             if self.settings.OCR_ENGINE.upper() == "MOCK":
-                from app.ocr.mock_engine import MockOCREngine
-                ocr_engine = MockOCREngine(default_text="GJ01AB1234", default_confidence=0.96)
+                if not self.settings.OCR_ALLOW_MOCK:
+                    logger.error(
+                        "OCR_ENGINE=MOCK blocked because OCR_ALLOW_MOCK is False. Marking OCR degraded."
+                    )
+                    worker_health.ocr_ready = False
+                else:
+                    from app.ocr.mock_engine import MockOCREngine
+                    ocr_engine = MockOCREngine(default_text="GJ01AB1234", default_confidence=0.96)
+                    worker_health.ocr_ready = True
             else:
                 ocr_engine = TesseractOCREngine(
                     tesseract_cmd=self.settings.OCR_TESSERACT_CMD if self.settings.OCR_TESSERACT_CMD else None
                 )
                 if not ocr_engine.is_ready():
-                    logger.warning("Tesseract binary not found on host. Falling back to MockOCREngine for deterministic demonstration.")
-                    from app.ocr.mock_engine import MockOCREngine
-                    ocr_engine = MockOCREngine(default_text="GJ01AB1234", default_confidence=0.96)
+                    if self.settings.OCR_ALLOW_MOCK:
+                        logger.warning(
+                            "Tesseract binary unavailable; using MockOCREngine because OCR_ALLOW_MOCK=true."
+                        )
+                        from app.ocr.mock_engine import MockOCREngine
+                        ocr_engine = MockOCREngine(default_text="GJ01AB1234", default_confidence=0.96)
+                        worker_health.ocr_ready = True
+                    else:
+                        logger.error(
+                            "Tesseract binary not found on host and OCR_ALLOW_MOCK is False. Marking AI worker DEGRADED without synthetic plate emission."
+                        )
+                        ocr_engine = None
+                        worker_health.ocr_ready = False
+                else:
+                    worker_health.ocr_ready = True
 
         # Initialize Phase 3E Consensus, Evidence Vault, and Domain Repository
         consensus_aggregator = None
@@ -116,13 +140,46 @@ class WorkerApp:
             base_reconnect_delay=self.settings.BASE_RECONNECT_DELAY,
             max_reconnect_delay=self.settings.MAX_RECONNECT_DELAY,
             decode_failure_threshold=self.settings.DECODE_FAILURE_THRESHOLD,
-            frame_callback=self.pipeline.process_frame,
+            frame_callback=self._enqueue_frame,
             redis_host=self.settings.REDIS_HOST,
             redis_port=self.settings.REDIS_PORT,
             redis_password=self.settings.REDIS_PASSWORD,
             reconcile_interval=self.settings.STREAM_RECONCILE_INTERVAL,
             enabled=True,
         )
+
+    def _enqueue_frame(self, payload) -> None:
+        """Non-blocking bounded enqueue so RTSP capture never stalls behind inference."""
+        try:
+            self._inference_queue.put_nowait(payload)
+        except queue.Full:
+            try:
+                self._inference_queue.get_nowait()
+            except queue.Empty:
+                pass
+            worker_health.queue_drops += 1
+            try:
+                self._inference_queue.put_nowait(payload)
+            except queue.Full:
+                pass
+        worker_health.queue_depth = self._inference_queue.qsize()
+
+    def _run_inference_loop(self) -> None:
+        """Dedicated worker thread draining the bounded frame queue."""
+        while not self._stop_event.is_set() or not self._inference_queue.empty():
+            try:
+                payload = self._inference_queue.get(timeout=0.5)
+            except queue.Empty:
+                worker_health.queue_depth = 0
+                continue
+
+            worker_health.queue_depth = self._inference_queue.qsize()
+            try:
+                self.pipeline.process_frame(payload)
+            except Exception as ex:
+                logger.error("Inference pipeline error on frame: %s", str(ex), exc_info=True)
+            finally:
+                self._inference_queue.task_done()
 
     @property
     def consumers(self) -> List[StreamConsumer]:
@@ -167,6 +224,15 @@ class WorkerApp:
         for cfg in camera_configs:
             logger.info("  - [%s] -> %s", cfg.id, cfg.sanitized_url())
             self.stream_dispatcher.add_camera(cfg.id, cfg.url)
+
+        # Start dedicated inference consumer thread before stream ingestion
+        self._stop_event.clear()
+        self._inference_thread = threading.Thread(
+            target=self._run_inference_loop,
+            name="InferenceWorker",
+            daemon=True,
+        )
+        self._inference_thread.start()
 
         # Start dynamic Redis listener for runtime stream lifecycle events
         self.stream_dispatcher.start_listener()
@@ -251,11 +317,23 @@ class WorkerApp:
             self.event_publisher.is_connected(),
         )
 
+    def _get_telemetry_redis(self):
+        """Lazily initialize and reuse pooled Redis client for periodic telemetry."""
+        if self._telemetry_redis is None:
+            import redis
+            self._telemetry_redis = redis.Redis(
+                host=self.settings.REDIS_HOST,
+                port=self.settings.REDIS_PORT,
+                password=self.settings.REDIS_PASSWORD if self.settings.REDIS_PASSWORD else None,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
+            )
+        return self._telemetry_redis
+
     def _publish_health_telemetry(self, override_status: Optional[str] = None) -> None:
         """Publish structured telemetry heartbeat to Redis key gujcamera:telemetry:ai-worker with bounded TTL"""
         try:
             import json
-            import redis
             pipeline_metrics = self.pipeline.get_metrics()
             publisher_metrics = self.event_publisher.get_metrics() if self.event_publisher else {}
             payload = worker_health.get_heartbeat_payload(
@@ -267,19 +345,18 @@ class WorkerApp:
                 payload["status"] = override_status
                 payload["worker_lifecycle"] = override_status
 
-            r = redis.Redis(
-                host=self.settings.REDIS_HOST,
-                port=self.settings.REDIS_PORT,
-                password=self.settings.REDIS_PASSWORD if self.settings.REDIS_PASSWORD else None,
-                socket_connect_timeout=2.0,
-                socket_timeout=2.0,
-            )
+            r = self._get_telemetry_redis()
             ttl_seconds = 10 if override_status == "STOPPED" else max(30, int(self.settings.METRICS_INTERVAL * 3))
             r.set("gujcamera:telemetry:ai-worker", json.dumps(payload), ex=ttl_seconds)
-            r.close()
             logger.debug("[HEARTBEAT] Telemetry heartbeat published to Redis (TTL: %ds, Status: %s)", ttl_seconds, payload["status"])
         except Exception as ex:
             logger.debug("Failed to publish AI worker telemetry to Redis: %s", str(ex))
+            if self._telemetry_redis is not None:
+                try:
+                    self._telemetry_redis.close()
+                except Exception:
+                    pass
+                self._telemetry_redis = None
 
     def stop(self) -> None:
         """Stop all stream consumers and terminate cleanly"""
@@ -287,16 +364,27 @@ class WorkerApp:
             return
 
         self._is_running = False
+        self._stop_event.set()
         logger.info("Stopping stream dispatcher and %d consumers...", len(self.consumers))
 
         if hasattr(self, "stream_dispatcher") and self.stream_dispatcher is not None:
             self.stream_dispatcher.stop()
+
+        if self._inference_thread is not None and self._inference_thread.is_alive():
+            self._inference_thread.join(timeout=3.0)
 
         if hasattr(self, "event_publisher") and self.event_publisher is not None:
             self.event_publisher.close()
 
         worker_health.worker_status = "STOPPED"
         self._publish_health_telemetry(override_status="STOPPED")
+
+        if self._telemetry_redis is not None:
+            try:
+                self._telemetry_redis.close()
+            except Exception:
+                pass
+            self._telemetry_redis = None
         logger.info("Final Health Summary before shutdown:")
         self._log_health_summary()
         logger.info("AI Vision Worker shutdown complete.")

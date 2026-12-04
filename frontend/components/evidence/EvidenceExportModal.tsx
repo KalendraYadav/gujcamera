@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { EvidenceInspection } from '@/types/evidence';
 import { evidenceApi } from '@/lib/api/evidence';
+import { Modal } from '@/components/ui/Modal';
 
 interface EvidenceExportModalProps {
   sightingId: string;
@@ -92,35 +93,19 @@ export function EvidenceExportModal({
   };
 
   return (
-    <div
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Evidence Integrity Package & Technical Certificate"
+      maxWidth="640px"
+      zIndex={1100}
       style={{
-        position: 'fixed',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        backgroundColor: 'var(--bg-overlay)',
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
+        maxHeight: '92vh',
+        overflow: 'hidden',
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1100,
-        padding: 'var(--space-4)',
+        flexDirection: 'column',
       }}
     >
-      <div
-        className="netrava-card"
-        style={{
-          maxWidth: '640px',
-          width: '100%',
-          maxHeight: '92vh',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-          boxShadow: 'var(--shadow-elevated)',
-        }}
-      >
         {/* Header */}
         <div
           style={{
@@ -139,6 +124,8 @@ export function EvidenceExportModal({
             </h3>
           </div>
           <button
+            type="button"
+            aria-label="Close evidence export modal"
             onClick={onClose}
             style={{
               background: 'none',
@@ -404,6 +391,7 @@ export function EvidenceExportModal({
           </button>
 
           <button
+            type="button"
             onClick={handleDownload}
             disabled={!evidence || evidence.tamper_detected || downloading}
             className="btn-primary"
@@ -418,7 +406,6 @@ export function EvidenceExportModal({
             <span>{downloading ? 'Compiling Package...' : 'Export Evidence Package'}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

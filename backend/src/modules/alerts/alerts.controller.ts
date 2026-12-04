@@ -18,7 +18,7 @@ import {
 } from '@nestjs/swagger';
 import { AlertsService } from './alerts.service';
 import { AlertQueryDto } from './dto/alert-query.dto';
-import { AlertTransitionDto, AlertDismissDto } from './dto/alert-transition.dto';
+import { AlertTransitionDto, AlertDismissDto, AlertResolveDto } from './dto/alert-transition.dto';
 import { MatchSightingDto } from './dto/match-sighting.dto';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -148,13 +148,13 @@ export class AlertsController {
   @ApiResponse({ status: 409, description: 'INVALID_STATE_TRANSITION' })
   async resolveAlert(
     @Param('id') id: string,
-    @Body() body: { reason?: string },
+    @Body() dto: AlertResolveDto,
     @CurrentUser() user: AuthenticatedUser,
     @Headers('x-request-id') requestId?: string,
   ) {
     return this.alertsService.transitionAlertStatus(
       id,
-      { status: AlertStatus.RESOLVED, reason: body.reason },
+      { status: AlertStatus.RESOLVED, reason: dto.reason },
       user,
       requestId,
     );

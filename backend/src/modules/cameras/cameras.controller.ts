@@ -41,8 +41,11 @@ export class CamerasController {
   @ApiResponse({ status: 200, description: 'Filtered list of CCTV cameras' })
   @ApiResponse({ status: 400, description: 'INVALID_BBOX or malformed query parameters' })
   @ApiResponse({ status: 401, description: 'Unauthorized: missing or invalid JWT' })
-  async findCameras(@Query() query: CameraQueryDto) {
-    return this.camerasService.findCameras(query);
+  async findCameras(
+    @Query() query: CameraQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.camerasService.findCameras(query, user);
   }
 
   @Get('nearby')
@@ -53,8 +56,11 @@ export class CamerasController {
   @ApiResponse({ status: 200, description: 'Nearby cameras ordered by distance ascending' })
   @ApiResponse({ status: 400, description: 'INVALID_COORDINATES or INVALID_RADIUS' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async findNearby(@Query() query: NearbyCameraQueryDto) {
-    return this.camerasService.findNearbyCameras(query);
+  async findNearby(
+    @Query() query: NearbyCameraQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.camerasService.findNearbyCameras(query, user);
   }
 
   @Get('health/summary')
@@ -64,8 +70,8 @@ export class CamerasController {
   })
   @ApiResponse({ status: 200, description: 'Camera equipment operational telemetry summary' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async getHealthSummary() {
-    return this.camerasService.getCameraHealthSummary();
+  async getHealthSummary(@CurrentUser() user: AuthenticatedUser) {
+    return this.camerasService.getCameraHealthSummary(user);
   }
 
   @Post('test-connection')
@@ -120,8 +126,11 @@ export class CamerasController {
   @ApiResponse({ status: 200, description: 'Camera details' })
   @ApiResponse({ status: 404, description: 'CAMERA_NOT_FOUND' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async findById(@Param('id') id: string) {
-    return this.camerasService.findCameraById(id);
+  async findById(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.camerasService.findCameraById(id, user);
   }
 
   @Get(':id/health')
@@ -131,8 +140,11 @@ export class CamerasController {
   @ApiResponse({ status: 200, description: 'Camera health telemetry' })
   @ApiResponse({ status: 404, description: 'CAMERA_NOT_FOUND' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async getCameraHealth(@Param('id') id: string) {
-    return this.camerasService.getCameraHealth(id);
+  async getCameraHealth(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.camerasService.getCameraHealth(id, user);
   }
 
   @Post()

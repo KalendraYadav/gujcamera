@@ -31,6 +31,7 @@ import { StatusBadge, BadgeVariant } from '@/components/ui/StatusBadge';
 import { LoadingState } from '@/components/ui/LoadingState';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Modal } from '@/components/ui/Modal';
 import { auditApi } from '@/lib/api/audit';
 import { AuditLogItem, AuditQueryFilter } from '@/types/audit';
 
@@ -89,15 +90,15 @@ export default function AuditPage() {
       };
       if (actionFilter) filter.action = actionFilter;
       if (resourceFilter) filter.resource = resourceFilter;
+      if (statusFilter === 'SUCCESS' || statusFilter === 'FAILURE') {
+        filter.status = statusFilter;
+      }
 
       const response = await auditApi.getAuditLogs(filter);
-      let list = response.data || [];
-      if (statusFilter) {
-        list = list.filter((log) => log.status === statusFilter);
-      }
+      const list = response.data || [];
       setLogs(list);
       setTotalPages(response.meta?.totalPages || 1);
-      setTotalCount(response.meta?.total || list.length);
+      setTotalCount(response.meta?.total ?? list.length);
     } catch (err: any) {
       setError(err?.message || 'Failed to retrieve immutable audit ledger records.');
     } finally {
@@ -510,32 +511,18 @@ export default function AuditPage() {
         )}
 
         {/* Audit Event Payload Inspector Modal */}
-        {selectedLog && (
-          <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'var(--bg-overlay)',
-              backdropFilter: 'blur(8px)',
-              WebkitBackdropFilter: 'blur(8px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 1000,
-              padding: 'var(--space-4)',
-            }}
-          >
-            <div
-              className="netrava-card"
-              style={{
-                maxWidth: '640px',
-                width: '100%',
-                maxHeight: '85vh',
-                overflowY: 'auto',
-                boxShadow: 'var(--shadow-elevated)',
-                padding: 'var(--space-5)',
-              }}
-            >
+        <Modal
+          isOpen={Boolean(selectedLog)}
+          onClose={() => setSelectedLog(null)}
+          title="Audit Event Payload Inspector"
+          maxWidth="640px"
+          style={{
+            maxHeight: '85vh',
+            padding: 'var(--space-5)',
+          }}
+        >
+          {selectedLog && (
+            <>
               <div
                 style={{
                   display: 'flex',
@@ -553,6 +540,8 @@ export default function AuditPage() {
                   </h3>
                 </div>
                 <button
+                  type="button"
+                  aria-label="Close audit payload inspector"
                   onClick={() => setSelectedLog(null)}
                   style={{
                     background: 'none',
@@ -616,6 +605,7 @@ export default function AuditPage() {
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-4)' }}>
                 <button
+                  type="button"
                   onClick={() => setSelectedLog(null)}
                   className="btn-secondary"
                   style={{
@@ -626,9 +616,9 @@ export default function AuditPage() {
                   Close
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </Modal>
       </div>
     </AppShell>
   );

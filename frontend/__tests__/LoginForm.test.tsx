@@ -74,11 +74,14 @@ describe('LoginForm Component', () => {
 
     render(<LoginForm />);
 
+    const passwordInput = screen.getByLabelText(/Passcode \/ Password/i);
+    await userEvent.type(passwordInput, 'TestOfficerPass#2026');
+
     const submitBtn = screen.getByRole('button', { name: /Authenticate Session/i });
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(mockLogin).toHaveBeenCalledWith('operator.demo@gujcamera.local', 'PoliceDemo@2026!');
+      expect(mockLogin).toHaveBeenCalledWith('operator.demo@gujcamera.local', 'TestOfficerPass#2026');
     });
   });
 

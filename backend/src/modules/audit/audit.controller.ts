@@ -37,9 +37,14 @@ export class AuditController {
   ) {
     const result = await this.auditService.findAuditLogs(query);
 
+    const safeCorrelationId =
+      correlationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(correlationId.trim())
+        ? correlationId.trim()
+        : undefined;
+
     // Record access event without causing recursive explosion
     // Marked with action AUDIT_LOG_ACCESSED which is excluded by default from subsequent queries
-    this.auditService.recordAudit({
+    await this.auditService.recordAudit({
       actorId: user.id,
       action: 'AUDIT_LOG_ACCESSED',
       resource: 'audit_logs',
@@ -50,7 +55,7 @@ export class AuditController {
         limit: query.limit,
         returned_count: result.data.length,
       },
-      correlationId,
+      correlationId: safeCorrelationId,
     });
 
     return result;

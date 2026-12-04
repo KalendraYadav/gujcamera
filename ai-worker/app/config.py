@@ -72,9 +72,13 @@ class Settings(BaseSettings):
     # Optical Character Recognition Pipeline (Phase 3D)
     OCR_ENABLED: bool = True
     OCR_ENGINE: str = "TESSERACT"
+    OCR_ALLOW_MOCK: bool = False
     OCR_MIN_CONFIDENCE: float = Field(default=0.30, ge=0.0, le=1.0)
     OCR_ACCEPT_CONFIDENCE: float = Field(default=0.60, ge=0.0, le=1.0)
     OCR_TESSERACT_CMD: str = ""
+
+    # Bounded Inference Queue Backpressure
+    INFERENCE_QUEUE_MAXSIZE: int = Field(default=64, ge=4, le=1024)
 
     # Multi-Frame Consensus Pipeline (Phase 3E)
     CONSENSUS_ENABLED: bool = True
@@ -88,8 +92,8 @@ class Settings(BaseSettings):
     EVIDENCE_CAPTURE_ENABLED: bool = True
     EVIDENCE_JPEG_QUALITY: int = Field(default=90, ge=30, le=100)
     MINIO_ENDPOINT: str = "http://localhost:9000"
-    MINIO_ROOT_USER: str = "minio_admin"
-    MINIO_ROOT_PASSWORD: str = "minio_dev_secret_2026"
+    MINIO_ROOT_USER: str = ""
+    MINIO_ROOT_PASSWORD: str = ""
     MINIO_BUCKET_NAME: str = "police-evidence-vault"
     MINIO_SECURE: bool = False
 

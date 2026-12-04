@@ -28,11 +28,57 @@ import { VehicleTrackingOverlay } from './VehicleTrackingOverlay';
 export function SurveillanceBackground() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Video playback & loading states
+  // Video playback & loading states (poster-first deferred hydration)
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
   const [isVideoFailed, setIsVideoFailed] = useState(false);
+  const [shouldLoadVideo, setShouldLoadVideo] = useState(false);
+  const [isReducedMotion, setIsReducedMotion] = useState(false);
+
+  // Detect OS prefers-reduced-motion and Save-Data / low-bandwidth constraints
+  useEffect(() => {
+    const motionMql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+
+    const syncMotion = () => {
+      setIsReducedMotion(Boolean(motionMql?.matches));
+    };
+    syncMotion();
+    motionMql?.addEventListener?.('change', syncMotion);
+
+    const conn = (navigator as any)?.connection;
+    const isConstrainedNetwork = Boolean(
+      conn?.saveData ||
+        conn?.effectiveType === 'slow-2g' ||
+        conn?.effectiveType === '2g',
+    );
+
+    let idleHandle: number | undefined;
+    let timerHandle: ReturnType<typeof setTimeout> | undefined;
+
+    if (!motionMql?.matches && !isConstrainedNetwork) {
+      const triggerVideo = () => setShouldLoadVideo(true);
+      if (typeof (window as any).requestIdleCallback === 'function') {
+        idleHandle = (window as any).requestIdleCallback(triggerVideo, { timeout: 1200 });
+      } else {
+        timerHandle = setTimeout(triggerVideo, 400);
+      }
+    }
+
+    return () => {
+      motionMql?.removeEventListener?.('change', syncMotion);
+      if (idleHandle !== undefined && typeof (window as any).cancelIdleCallback === 'function') {
+        (window as any).cancelIdleCallback(idleHandle);
+      }
+      if (timerHandle !== undefined) {
+        clearTimeout(timerHandle);
+      }
+    };
+  }, []);
 
   useEffect(() => {
+    if (!shouldLoadVideo) return;
     const video = videoRef.current;
     if (!video) return;
 
@@ -104,7 +150,7 @@ export function SurveillanceBackground() {
       video.removeEventListener('stalled', safePlay);
       video.removeEventListener('waiting', safePlay);
     };
-  }, []);
+  }, [shouldLoadVideo]);
 
   const handleMediaReady = () => {
     setIsVideoLoaded(true);
@@ -183,8 +229,8 @@ export function SurveillanceBackground() {
             }}
           />
 
-          {/* Real Highway Traffic MP4 Video (+15% vehicle visibility & vivid reflections) */}
-          {!isVideoFailed && (
+          {/* Real Highway Traffic MP4 Video (deferred poster-first load, skipped on save-data/reduced-motion) */}
+          {shouldLoadVideo && !isVideoFailed && (
             <video
               ref={videoRef}
               src="/videos/traffic_surveillance.mp4"
@@ -192,7 +238,7 @@ export function SurveillanceBackground() {
               muted
               loop
               playsInline
-              preload="auto"
+              preload="metadata"
               poster="/images/traffic_poster.jpg"
               onLoadedData={handleMediaReady}
               onCanPlay={handleMediaReady}
@@ -225,7 +271,7 @@ export function SurveillanceBackground() {
               ================================================================= */}
           <VehicleTrackingOverlay
             videoRef={videoRef}
-            isReducedMotion={false}
+            isReducedMotion={isReducedMotion}
           />
         </div>
       </div>

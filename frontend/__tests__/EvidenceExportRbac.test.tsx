@@ -351,7 +351,9 @@ describe('Evidence Export RBAC Alignment (Department Admin vs Authorized Roles)'
 
       // Clicking header export button opens EvidenceExportModal
       fireEvent.click(headerBtn);
-      expect(screen.getByTestId('mock-evidence-export-modal')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-evidence-export-modal')).toBeInTheDocument();
+      });
 
       // Close modal
       fireEvent.click(screen.getByText('Close Modal'));
@@ -370,7 +372,9 @@ describe('Evidence Export RBAC Alignment (Department Admin vs Authorized Roles)'
 
       // Clicking timeline export opens modal
       fireEvent.click(timelineBtns[0]);
-      expect(screen.getByTestId('mock-evidence-export-modal')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-evidence-export-modal')).toBeInTheDocument();
+      });
     });
 
     it('allows SUPER_ADMIN to investigate vehicle and renders evidence export actions', async () => {

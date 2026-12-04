@@ -100,8 +100,17 @@ export class WatchlistsService {
     const limit = query.limit || 20;
     const where: Prisma.WatchlistWhereInput = {};
 
-    if (query.department_id) {
-      where.departmentId = query.department_id;
+    const isGlobalRole = user?.role === 'SUPER_ADMIN' || user?.role === 'SYSTEM_AUDITOR';
+    if (!isGlobalRole && query.department_id && user?.departmentId && query.department_id !== user.departmentId) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Cannot list watchlists outside your assigned department',
+      });
+    }
+
+    const effectiveDeptId = isGlobalRole ? query.department_id : user?.departmentId || query.department_id;
+    if (effectiveDeptId) {
+      where.departmentId = effectiveDeptId;
     }
 
     if (query.search) {
@@ -169,6 +178,18 @@ export class WatchlistsService {
       throw new NotFoundException({
         error_code: 'WATCHLIST_NOT_FOUND',
         message: `Watchlist with ID '${id}' does not exist`,
+      });
+    }
+
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      watchlist.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist belongs to another department jurisdiction',
       });
     }
 
@@ -345,6 +366,18 @@ export class WatchlistsService {
       });
     }
 
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      watchlist.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist entries belong to another department jurisdiction',
+      });
+    }
+
     // RBAC: Department Admins can only add entries to their own department's watchlist
     if (user.role === 'DEPARTMENT_ADMIN' && user.departmentId !== watchlist.departmentId) {
       throw new ForbiddenException({
@@ -489,6 +522,18 @@ export class WatchlistsService {
       });
     }
 
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      watchlist.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist entries belong to another department jurisdiction',
+      });
+    }
+
     const limit = query.limit || 20;
     const where: Prisma.WatchlistEntryWhereInput = { watchlistId };
 
@@ -594,6 +639,18 @@ export class WatchlistsService {
       });
     }
 
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      entry.watchlist?.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist entry belongs to another department jurisdiction',
+      });
+    }
+
     const sightingsCount = await this.prisma.vehicleSighting.count({
       where: { plateNormalized: entry.plateNormalized },
     });
@@ -631,6 +688,18 @@ export class WatchlistsService {
       throw new NotFoundException({
         error_code: 'WATCHLIST_ENTRY_NOT_FOUND',
         message: `Watchlist entry with ID '${entryId}' does not exist`,
+      });
+    }
+
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      entry.watchlist?.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist entry belongs to another department jurisdiction',
       });
     }
 
@@ -772,6 +841,18 @@ export class WatchlistsService {
       throw new NotFoundException({
         error_code: 'WATCHLIST_ENTRY_NOT_FOUND',
         message: `Watchlist entry with ID '${entryId}' does not exist`,
+      });
+    }
+
+    if (
+      user &&
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'SYSTEM_AUDITOR' &&
+      entry.watchlist?.departmentId !== user.departmentId
+    ) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Watchlist entry belongs to another department jurisdiction',
       });
     }
 

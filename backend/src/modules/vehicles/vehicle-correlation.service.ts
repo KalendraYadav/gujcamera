@@ -306,33 +306,112 @@ export class VehicleCorrelationService {
     // --- Step 2: Fetch all plates in the window that could be edit-distance ≤ 1
     // We use a prefix/suffix approach: query all plates whose length is ±1 of query
     // (Prisma/PostgreSQL does not natively support edit distance; we do it in JS)
-    const minLen = queryPlate.length - 1;
+    const minLen = Math.max(1, queryPlate.length - 1);
     const maxLen = queryPlate.length + 1;
 
-    const candidateSightings = await this.prisma.vehicleSighting.findMany({
-      where: {
-        ts: { gte: since },
-        NOT: { plateNormalized: queryPlate }, // Exact matches of query plate are NOT candidates
-      },
-      orderBy: { ts: 'desc' },
-      select: {
-        id: true,
-        plateNormalized: true,
-        cameraId: true,
-        ts: true,
-        confidence: true,
-        vehicleClass: true,
+    // Push plate length + pg_trgm similarity filtering directly into PostgreSQL to bound memory at scale.
+    // Falls back gracefully to bounded Prisma query when running against in-memory unit-test mocks.
+    let candidateSightings: Array<{
+      id: string;
+      plateNormalized: string;
+      cameraId: string;
+      ts: Date;
+      confidence: any;
+      vehicleClass: string | null;
+      camera: {
+        id: string;
+        name: string;
+        lat: any;
+        long: any;
+        location: { district: string } | null;
+      };
+    }> = [];
+
+    if (typeof (this.prisma as any).$queryRaw === 'function') {
+      const rawCandidates = await this.prisma.$queryRaw<
+        Array<{
+          id: string;
+          plate_normalized: string;
+          camera_id: string;
+          ts: Date;
+          confidence: number;
+          vehicle_class: string | null;
+          cam_id: string;
+          cam_name: string;
+          cam_lat: number;
+          cam_long: number;
+          cam_district: string | null;
+        }>
+      >`
+        SELECT
+          vs.id,
+          vs.plate_normalized,
+          vs.camera_id,
+          vs.ts,
+          vs.confidence::float AS confidence,
+          vs.vehicle_class,
+          c.id AS cam_id,
+          c.name AS cam_name,
+          c.lat::float AS cam_lat,
+          c.long::float AS cam_long,
+          l.district AS cam_district
+        FROM vehicle_sightings vs
+        INNER JOIN cameras c ON c.id = vs.camera_id
+        LEFT JOIN locations l ON l.camera_id = c.id
+        WHERE vs.ts >= ${since}
+          AND vs.plate_normalized <> ${queryPlate}
+          AND length(vs.plate_normalized) BETWEEN ${minLen} AND ${maxLen}
+          AND (
+            vs.plate_normalized % ${queryPlate}
+            OR left(vs.plate_normalized, 2) = left(${queryPlate}, 2)
+            OR right(vs.plate_normalized, 4) = right(${queryPlate}, 4)
+          )
+        ORDER BY vs.ts DESC
+        LIMIT 2500
+      `;
+
+      candidateSightings = rawCandidates.map((r) => ({
+        id: r.id,
+        plateNormalized: r.plate_normalized,
+        cameraId: r.camera_id,
+        ts: r.ts instanceof Date ? r.ts : new Date(r.ts),
+        confidence: r.confidence,
+        vehicleClass: r.vehicle_class,
         camera: {
-          select: {
-            id: true,
-            name: true,
-            lat: true,
-            long: true,
-            location: { select: { district: true } },
+          id: r.cam_id,
+          name: r.cam_name,
+          lat: r.cam_lat,
+          long: r.cam_long,
+          location: r.cam_district ? { district: r.cam_district } : null,
+        },
+      }));
+    } else {
+      candidateSightings = await this.prisma.vehicleSighting.findMany({
+        where: {
+          ts: { gte: since },
+          NOT: { plateNormalized: queryPlate },
+        },
+        take: 2500,
+        orderBy: { ts: 'desc' },
+        select: {
+          id: true,
+          plateNormalized: true,
+          cameraId: true,
+          ts: true,
+          confidence: true,
+          vehicleClass: true,
+          camera: {
+            select: {
+              id: true,
+              name: true,
+              lat: true,
+              long: true,
+              location: { select: { district: true } },
+            },
           },
         },
-      },
-    });
+      });
+    }
 
     this.logger.debug(
       `[Correlation] Pool size before fuzzy filter: ${candidateSightings.length}`,

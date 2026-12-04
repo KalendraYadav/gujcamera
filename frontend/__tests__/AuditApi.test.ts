@@ -13,7 +13,7 @@ describe('auditApi.getAuditLogs', () => {
     vi.clearAllMocks();
   });
 
-  it('strips non-whitelisted parameters like sort_order and status', async () => {
+  it('strips non-whitelisted parameters like sort_order and invalid status while forwarding valid status', async () => {
     vi.mocked(apiClient.get).mockResolvedValue({
       data: [],
       pagination: { total: 0, page: 1, limit: 15, total_pages: 0 },
@@ -21,7 +21,7 @@ describe('auditApi.getAuditLogs', () => {
 
     await auditApi.getAuditLogs({
       sort_order: 'desc' as any,
-      status: 'SUCCESS' as any,
+      status: 'INVALID_STATUS' as any,
       page: 1,
       limit: 15,
     });
@@ -30,6 +30,13 @@ describe('auditApi.getAuditLogs', () => {
     const calledUrl = vi.mocked(apiClient.get).mock.calls[0][0];
     expect(calledUrl).not.toContain('sort_order');
     expect(calledUrl).not.toContain('status');
+
+    await auditApi.getAuditLogs({
+      status: 'FAILURE',
+      page: 1,
+      limit: 15,
+    });
+    expect(apiClient.get).toHaveBeenLastCalledWith('/audit?page=1&limit=15&status=FAILURE');
   });
 
   it('translates legacy frontend query keys to canonical backend keys', async () => {

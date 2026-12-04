@@ -39,6 +39,8 @@ export class SimulatedReplayService implements OnModuleInit, OnModuleDestroy {
   private readonly gatewayPort: number;
   private readonly ffmpegBin: string;
   private readonly autoStartOnBoot: boolean;
+  private readonly publishUser?: string;
+  private readonly publishPassword?: string;
 
   constructor(
     private readonly configService: ConfigService,
@@ -49,6 +51,8 @@ export class SimulatedReplayService implements OnModuleInit, OnModuleDestroy {
     this.gatewayPort = this.configService.get<number>('MEDIAMTX_RTSP_PORT', 8554);
     this.ffmpegBin = this.configService.get<string>('FFMPEG_BIN_PATH', 'ffmpeg');
     this.autoStartOnBoot = this.configService.get<boolean>('SIMULATED_REPLAY_AUTOSTART', false);
+    this.publishUser = this.configService.get<string>('MEDIAMTX_STREAM_PUBLISH_USER');
+    this.publishPassword = this.configService.get<string>('MEDIAMTX_STREAM_PUBLISH_PASS');
   }
 
   async onModuleInit() {
@@ -81,8 +85,13 @@ export class SimulatedReplayService implements OnModuleInit, OnModuleDestroy {
     // Stop existing process if running
     await this.stopStream(cameraId);
 
-    const targetRtspUrl = `rtsp://${this.gatewayHost}:${this.gatewayPort}/${camera.rtspPath}`;
-    this.logger.log(`[SimulatedReplay] Spawning FFmpeg loop for camera [${cameraId}] -> ${targetRtspUrl}`);
+    const authPrefix =
+      this.publishUser && this.publishPassword
+        ? `${encodeURIComponent(this.publishUser)}:${encodeURIComponent(this.publishPassword)}@`
+        : '';
+    const targetRtspUrl = `rtsp://${authPrefix}${this.gatewayHost}:${this.gatewayPort}/${camera.rtspPath}`;
+    const safeLogUrl = `rtsp://${this.gatewayHost}:${this.gatewayPort}/${camera.rtspPath}`;
+    this.logger.log(`[SimulatedReplay] Spawning FFmpeg loop for camera [${cameraId}] -> ${safeLogUrl}`);
 
     const existingState = this.managedProcesses.get(cameraId);
     const restartCount = existingState ? existingState.restartCount + 1 : 0;

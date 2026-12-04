@@ -19,7 +19,12 @@ import {
 } from '@nestjs/swagger';
 import { WatchlistsService } from './watchlists.service';
 import { CreateWatchlistDto, UpdateWatchlistDto, WatchlistQueryDto } from './dto/watchlist.dto';
-import { CreateWatchlistEntryDto, UpdateWatchlistEntryDto, WatchlistEntryQueryDto } from './dto/watchlist-entry.dto';
+import {
+  CreateWatchlistEntryDto,
+  UpdateWatchlistEntryDto,
+  WatchlistEntryQueryDto,
+  BackfillWatchlistEntryDto,
+} from './dto/watchlist-entry.dto';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 
@@ -30,6 +35,7 @@ export class WatchlistsController {
   constructor(private readonly watchlistsService: WatchlistsService) {}
 
   @Get()
+  @Roles('SUPER_ADMIN', 'SYSTEM_AUDITOR', 'DEPARTMENT_ADMIN', 'INVESTIGATOR', 'OPERATOR')
   @ApiOperation({ summary: 'List watchlists with entry count' })
   @ApiResponse({ status: 200, description: 'Watchlists list' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
@@ -56,6 +62,7 @@ export class WatchlistsController {
   }
 
   @Get(':id')
+  @Roles('SUPER_ADMIN', 'SYSTEM_AUDITOR', 'DEPARTMENT_ADMIN', 'INVESTIGATOR', 'OPERATOR')
   @ApiOperation({ summary: 'Get single watchlist detail and statistics' })
   @ApiResponse({ status: 200, description: 'Watchlist deep-dive' })
   @ApiResponse({ status: 404, description: 'WATCHLIST_NOT_FOUND' })
@@ -148,6 +155,7 @@ export class WatchlistsController {
   }
 
   @Get(':id/entries')
+  @Roles('SUPER_ADMIN', 'SYSTEM_AUDITOR', 'DEPARTMENT_ADMIN', 'INVESTIGATOR', 'OPERATOR')
   @ApiOperation({ summary: 'List flagged plate entries in a watchlist' })
   @ApiResponse({ status: 200, description: 'Watchlist entries list' })
   @ApiResponse({ status: 404, description: 'WATCHLIST_NOT_FOUND' })
@@ -161,6 +169,7 @@ export class WatchlistsController {
   }
 
   @Get('entries/:entryId')
+  @Roles('SUPER_ADMIN', 'SYSTEM_AUDITOR', 'DEPARTMENT_ADMIN', 'INVESTIGATOR', 'OPERATOR')
   @ApiOperation({ summary: 'Get single watchlist entry details' })
   @ApiResponse({ status: 200, description: 'Watchlist entry details' })
   @ApiResponse({ status: 404, description: 'WATCHLIST_ENTRY_NOT_FOUND' })
@@ -211,11 +220,11 @@ export class WatchlistsController {
   @ApiResponse({ status: 404, description: 'WATCHLIST_ENTRY_NOT_FOUND' })
   async backfillEntry(
     @Param('entryId') entryId: string,
-    @Body() body: { lookback_hours?: number },
+    @Body() dto: BackfillWatchlistEntryDto,
     @CurrentUser() user: AuthenticatedUser,
     @Headers('x-request-id') requestId?: string,
   ) {
-    return this.watchlistsService.runBackfillForEntry(entryId, body?.lookback_hours, user, requestId);
+    return this.watchlistsService.runBackfillForEntry(entryId, dto?.lookback_hours, user, requestId);
   }
 
   @Delete('entries/:entryId')

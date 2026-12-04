@@ -89,12 +89,30 @@ export default function OperationalCommandCenterPage() {
   useEffect(() => {
     fetchSummary();
 
-    // 30-second telemetry polling interval
+    // 30-second telemetry polling interval (paused automatically when tab is hidden)
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       fetchSummary(false);
     }, 30000);
 
-    return () => clearInterval(interval);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchSummary(false);
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [fetchSummary]);
 
   // Command bar quick actions with strict RBAC filtering

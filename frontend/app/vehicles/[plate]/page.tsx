@@ -22,6 +22,7 @@
 // ==============================================================================
 
 import React, { useEffect, useState, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { useParams, useRouter } from 'next/navigation';
 import {
   Car,
@@ -47,11 +48,21 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { SightingsTimeline } from '@/components/vehicles/SightingsTimeline';
-import { RouteMap } from '@/components/vehicles/RouteMap';
 import { EvidenceInspectionPanel } from '@/components/vehicles/EvidenceInspectionPanel';
 import { InvestigationAuditTrail } from '@/components/vehicles/InvestigationAuditTrail';
-import CorrelationCandidatesPanel from '@/components/vehicles/CorrelationCandidatesPanel';
-import { EvidenceExportModal } from '@/components/evidence/EvidenceExportModal';
+
+const RouteMap = dynamic(
+  () => import('@/components/vehicles/RouteMap').then((mod) => mod.RouteMap),
+  { ssr: false, loading: () => <div className="netrava-card" style={{ height: '380px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>Loading GIS Trajectory Engine...</div> },
+);
+const CorrelationCandidatesPanel = dynamic(
+  () => import('@/components/vehicles/CorrelationCandidatesPanel'),
+  { ssr: false },
+);
+const EvidenceExportModal = dynamic(
+  () => import('@/components/evidence/EvidenceExportModal').then((mod) => mod.EvidenceExportModal),
+  { ssr: false },
+);
 import { StatusBadge, BadgeVariant } from '@/components/ui/StatusBadge';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { LoadingState } from '@/components/ui/LoadingState';

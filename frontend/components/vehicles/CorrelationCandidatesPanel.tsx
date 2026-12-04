@@ -16,6 +16,7 @@
  */
 
 import React, { useState, useCallback } from 'react';
+import { apiClient } from '@/lib/api/client';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -160,20 +161,9 @@ export default function CorrelationCandidatesPanel({ plate, token }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/v1/vehicles/${encodeURIComponent(plate)}/correlation-candidates?window_days=${windowDays}&limit=${limit}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        },
+      const data = await apiClient.get<CorrelationResult>(
+        `/vehicles/${encodeURIComponent(plate)}/correlation-candidates?window_days=${windowDays}&limit=${limit}`,
       );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body?.message || `HTTP ${res.status}`);
-      }
-      const data: CorrelationResult = await res.json();
       setResult(data);
       setExpanded(new Set());
     } catch (err: any) {
@@ -181,7 +171,7 @@ export default function CorrelationCandidatesPanel({ plate, token }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [plate, token, windowDays, limit]);
+  }, [plate, windowDays, limit]);
 
   const toggleExpand = (id: string) => {
     setExpanded(prev => {

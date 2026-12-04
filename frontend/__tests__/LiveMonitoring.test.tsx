@@ -348,13 +348,17 @@ describe('Live CCTV Monitoring Page & Components', () => {
     });
   });
 
-  it('destroys HLS instance upon LivePlayer unmount', () => {
+  it('destroys HLS instance upon LivePlayer unmount', async () => {
     const { unmount } = render(
       <LivePlayer
         streamUrl="http://localhost:8888/live/cam-ahm-01/index.m3u8"
         camera={MOCK_CAMERAS[0]}
       />
     );
+
+    await waitFor(() => {
+      expect(mockHlsInstance.loadSource).toHaveBeenCalled();
+    });
 
     unmount();
     expect(mockHlsInstance.destroy).toHaveBeenCalled();
@@ -873,8 +877,14 @@ describe('Live CCTV Monitoring Page & Components', () => {
         is_active: false,
         created_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-01T00:00:00Z',
+        location: {
+          address: '',
+          zone: 'Unassigned',
+          district: 'Gandhinagar',
+          state: 'Gujarat',
+        },
         streams: [],
-        health: undefined,
+        health: null,
       };
 
       render(

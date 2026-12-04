@@ -36,15 +36,114 @@ function generateRequestId(): string {
 }
 
 let isRefreshing = false;
-let refreshSubscribers: Array<(token: string) => void> = [];
+let refreshSubscribers: Array<{
+  resolve: (token: string) => void;
+  reject: (err: unknown) => void;
+}> = [];
 
 function onTokenRefreshed(newToken: string) {
-  refreshSubscribers.forEach((callback) => callback(newToken));
+  const subs = refreshSubscribers;
   refreshSubscribers = [];
+  subs.forEach(({ resolve }) => resolve(newToken));
 }
 
-function addRefreshSubscriber(callback: (token: string) => void) {
-  refreshSubscribers.push(callback);
+function onTokenRefreshFailed(err: unknown) {
+  const subs = refreshSubscribers;
+  refreshSubscribers = [];
+  subs.forEach(({ reject }) => reject(err));
+}
+
+function addRefreshSubscriber(
+  resolve: (token: string) => void,
+  reject: (err: unknown) => void,
+) {
+  refreshSubscribers.push({ resolve, reject });
+}
+
+async function performRefreshToken(requestId: string): Promise<string> {
+  const refreshToken = tokenStorage.getRefreshToken();
+  const refreshRes = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Request-Id': generateRequestId(),
+    },
+    body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+  });
+
+  if (!refreshRes.ok) {
+    tokenStorage.clearTokens();
+    const errPayload: ApiErrorPayload = await refreshRes.json().catch(() => ({
+      error_code: 'SESSION_EXPIRED',
+      message: 'Session expired. Please sign in again.',
+      request_id: requestId,
+    }));
+    throw new ApiError(errPayload, refreshRes.status);
+  }
+
+  const refreshData = await refreshRes.json();
+  tokenStorage.setTokens(refreshData.access_token, refreshData.refresh_token);
+  return refreshData.access_token;
+}
+
+async function fetchWithAuthRetry(
+  url: string,
+  options: RequestOptions,
+  headers: Headers,
+  requiresAuth: boolean,
+  endpoint: string,
+  requestId: string,
+): Promise<Response> {
+  const response = await fetch(url, {
+    ...options,
+    credentials: options.credentials || 'include',
+    headers,
+  });
+
+  if (
+    response.status === 401 &&
+    requiresAuth &&
+    !endpoint.includes('/auth/login') &&
+    !endpoint.includes('/auth/refresh')
+  ) {
+    const hasRefreshCandidate = Boolean(tokenStorage.getRefreshToken());
+    if (!hasRefreshCandidate) {
+      return response;
+    }
+
+    if (!isRefreshing) {
+      isRefreshing = true;
+      try {
+        const newAccessToken = await performRefreshToken(requestId);
+        isRefreshing = false;
+        onTokenRefreshed(newAccessToken);
+        headers.set('Authorization', `Bearer ${newAccessToken}`);
+        return await fetch(url, {
+          ...options,
+          credentials: options.credentials || 'include',
+          headers,
+        });
+      } catch (refreshErr) {
+        isRefreshing = false;
+        tokenStorage.clearTokens();
+        onTokenRefreshFailed(refreshErr);
+        throw refreshErr;
+      }
+    } else {
+      const newToken = await new Promise<string>((resolve, reject) => {
+        addRefreshSubscriber(resolve, reject);
+      });
+      headers.set('Authorization', `Bearer ${newToken}`);
+      return await fetch(url, {
+        ...options,
+        credentials: options.credentials || 'include',
+        headers,
+      });
+    }
+  }
+
+  return response;
 }
 
 async function request<T = any>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -54,7 +153,9 @@ async function request<T = any>(endpoint: string, options: RequestOptions = {}):
   const requestId = options.requestId || generateRequestId();
 
   const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', headers.get('Content-Type') || 'application/json');
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   headers.set('X-Request-Id', requestId);
 
   if (requiresAuth) {
@@ -65,76 +166,20 @@ async function request<T = any>(endpoint: string, options: RequestOptions = {}):
   }
 
   try {
-    const response = await fetch(url, {
-      ...options,
+    const response = await fetchWithAuthRetry(
+      url,
+      options,
       headers,
-    });
+      requiresAuth,
+      endpoint,
+      requestId,
+    );
 
     if (response.ok) {
       if (response.status === 204) {
         return {} as T;
       }
       return (await response.json()) as T;
-    }
-
-    // Handle 401 Unauthorized for authenticated requests
-    if (response.status === 401 && requiresAuth) {
-      const refreshToken = tokenStorage.getRefreshToken();
-      if (refreshToken && !endpoint.includes('/auth/login') && !endpoint.includes('/auth/refresh')) {
-        if (!isRefreshing) {
-          isRefreshing = true;
-
-          try {
-            const refreshRes = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Request-Id': generateRequestId(),
-              },
-              body: JSON.stringify({ refreshToken }),
-            });
-
-            if (refreshRes.ok) {
-              const refreshData = await refreshRes.json();
-              tokenStorage.setTokens(refreshData.access_token, refreshData.refresh_token);
-              isRefreshing = false;
-              onTokenRefreshed(refreshData.access_token);
-
-              // Retry original request with new access token
-              headers.set('Authorization', `Bearer ${refreshData.access_token}`);
-              const retryResponse = await fetch(url, { ...options, headers });
-              if (retryResponse.ok) {
-                return (await retryResponse.json()) as T;
-              }
-            } else {
-              // Refresh failed, session is dead
-              isRefreshing = false;
-              tokenStorage.clearTokens();
-            }
-          } catch {
-            isRefreshing = false;
-            tokenStorage.clearTokens();
-          }
-        } else {
-          // Wait for the active refresh to finish then retry
-          return new Promise<T>((resolve, reject) => {
-            addRefreshSubscriber(async (newToken) => {
-              headers.set('Authorization', `Bearer ${newToken}`);
-              try {
-                const retryResponse = await fetch(url, { ...options, headers });
-                if (retryResponse.ok) {
-                  resolve((await retryResponse.json()) as T);
-                } else {
-                  const errorBody = await retryResponse.json().catch(() => ({}));
-                  reject(new ApiError(errorBody, retryResponse.status));
-                }
-              } catch (err) {
-                reject(err);
-              }
-            });
-          });
-        }
-      }
     }
 
     // Extract standardized error envelope
@@ -154,7 +199,6 @@ async function request<T = any>(endpoint: string, options: RequestOptions = {}):
     if (error instanceof ApiError) {
       throw error;
     }
-    // Network failure (server down, DNS failure, CORS block)
     throw new ApiError(
       {
         error_code: 'NETWORK_ERROR',
@@ -164,6 +208,44 @@ async function request<T = any>(endpoint: string, options: RequestOptions = {}):
       0,
     );
   }
+}
+
+export async function fetchAuthenticatedBlob(
+  endpoint: string,
+): Promise<{ blob: Blob; headers: Headers }> {
+  const baseUrl = getApiBaseUrl();
+  const url = endpoint.startsWith('http') ? endpoint : `${baseUrl}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  const requestId = generateRequestId();
+  const headers = new Headers({ 'X-Request-Id': requestId });
+  const accessToken = tokenStorage.getAccessToken();
+  if (accessToken) {
+    headers.set('Authorization', `Bearer ${accessToken}`);
+  }
+
+  const response = await fetchWithAuthRetry(
+    url,
+    { method: 'GET' },
+    headers,
+    true,
+    endpoint,
+    requestId,
+  );
+
+  if (!response.ok) {
+    let errorPayload: ApiErrorPayload;
+    try {
+      errorPayload = await response.json();
+    } catch {
+      errorPayload = {
+        error_code: `HTTP_${response.status}`,
+        message: response.statusText || `Request failed (${response.status})`,
+        request_id: requestId,
+      };
+    }
+    throw new ApiError(errorPayload, response.status);
+  }
+
+  return { blob: await response.blob(), headers: response.headers };
 }
 
 export const apiClient = {

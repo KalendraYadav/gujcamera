@@ -7,7 +7,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import Hls from 'hls.js';
+import type HlsType from 'hls.js';
 import {
   Play,
   Pause,
@@ -49,9 +49,12 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
+  const hlsRef = useRef<HlsType | null>(null);
   const retryTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const connectionTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const playbackStatusRef = useRef<PlaybackStatus>('IDLE');
+  const streamSessionRef = useRef<number>(0);
+  const retryAttemptRef = useRef<number>(0);
 
   const [playbackStatus, setPlaybackStatus] = useState<PlaybackStatus>('IDLE');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -66,13 +69,16 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
     fps?: number;
   }>({});
 
+  const cameraFps = camera.streams?.[0]?.fps;
+  const cameraId = camera.id;
   const onStatusChangeRef = useRef(onStatusChange);
   useEffect(() => {
     onStatusChangeRef.current = onStatusChange;
   }, [onStatusChange]);
 
-  // Propagate status changes to parent via stable callback
+  // Propagate status changes cleanly (pure state update + ref sync)
   const updateStatus = useCallback((newStatus: PlaybackStatus) => {
+    playbackStatusRef.current = newStatus;
     setPlaybackStatus(newStatus);
     onStatusChangeRef.current?.(newStatus);
   }, []);
@@ -94,6 +100,7 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
 
   // Cleanly tear down HLS and video element
   const cleanupPlayer = useCallback(() => {
+    streamSessionRef.current += 1;
     clearRetryTimer();
     clearConnectionTimer();
     setHasAudio(false);
@@ -116,7 +123,7 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
   }, [clearRetryTimer, clearConnectionTimer]);
 
   // Main stream initialization
-  const initializeStream = useCallback(() => {
+  const initializeStream = useCallback(async () => {
     const video = videoRef.current;
     if (!video || !streamUrl) {
       updateStatus('IDLE');
@@ -128,96 +135,108 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
     video.defaultMuted = true;
 
     cleanupPlayer();
+    const sessionId = ++streamSessionRef.current;
+    retryAttemptRef.current = 0;
     setErrorMessage(null);
     updateStatus('CONNECTING');
 
     // Connection watchdog: ensure the player never remains stuck indefinitely in CONNECTING
     connectionTimeoutRef.current = setTimeout(() => {
-      setPlaybackStatus((curr) => {
-        if (curr === 'CONNECTING') {
-          updateStatus('OFFLINE');
-          setErrorMessage(
-            `Stream connection timed out reaching ${streamUrl}. Stream gateway or camera feed may be unreachable.`
-          );
-          cleanupPlayer();
-          return 'OFFLINE';
-        }
-        return curr;
-      });
+      if (streamSessionRef.current !== sessionId) return;
+      if (playbackStatusRef.current === 'CONNECTING') {
+        updateStatus('OFFLINE');
+        setErrorMessage(
+          `Stream connection timed out reaching ${streamUrl}. Stream gateway or camera feed may be unreachable.`
+        );
+        cleanupPlayer();
+      }
     }, 12000);
 
-    // 1. Check MSE / HLS.js support (Chrome, Edge, Firefox, modern browsers)
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        backBufferLength: 30,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        manifestLoadingTimeOut: 5000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 5000,
-      });
+    try {
+      const hlsModule = await import('hls.js');
+      const Hls = hlsModule.default;
 
-      hlsRef.current = hls;
-
-      hls.loadSource(streamUrl);
-      hls.attachMedia(video);
-
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        clearConnectionTimer();
-
-        // Detect if HLS stream contains any audio tracks or audio codecs
-        const detectedAudio = Boolean(
-          (data?.audioTracks && data.audioTracks.length > 0) ||
-          (data?.levels && data.levels.some((lvl: any) => Boolean(lvl.audioCodec))) ||
-          (hls.audioTracks && hls.audioTracks.length > 0)
-        );
-        setHasAudio(detectedAudio);
-
-        if (autoPlay) {
-          video.muted = true;
-          video.defaultMuted = true;
-          const playPromise = video.play();
-          if (playPromise !== undefined) {
-            playPromise
-              .then(() => {
-                setIsPlaying(true);
-              })
-              .catch((err) => {
-                console.warn('[LivePlayer] Autoplay deferred:', err);
-                setIsPlaying(false);
-              });
-          }
-        }
-      });
-
-      if (Hls.Events?.AUDIO_TRACKS_UPDATED) {
-        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
-          if (data?.audioTracks && data.audioTracks.length > 0) {
-            setHasAudio(true);
-          }
-        });
+      if (streamSessionRef.current !== sessionId || !videoRef.current) {
+        return;
       }
 
-      hls.on(Hls.Events.LEVEL_LOADED, (_event, _data) => {
-        const streamDetails = camera.streams?.[0];
-        if (streamDetails?.fps) {
-          setVideoStats((prev) => ({
-            ...prev,
-            fps: streamDetails.fps,
-          }));
-        }
-      });
+      // 1. Check MSE / HLS.js support (Chrome, Edge, Firefox, modern browsers)
+      if (Hls && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          manifestLoadingTimeOut: 5000,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingTimeOut: 5000,
+        });
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+        hlsRef.current = hls;
+
+        hls.loadSource(streamUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          if (streamSessionRef.current !== sessionId) return;
           clearConnectionTimer();
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              // Network error: attempt bounded exponential backoff retry
-              setRetryAttempt((prev) => {
-                const nextAttempt = prev + 1;
+
+          // Detect if HLS stream contains any audio tracks or audio codecs
+          const detectedAudio = Boolean(
+            (data?.audioTracks && data.audioTracks.length > 0) ||
+            (data?.levels && data.levels.some((lvl: any) => Boolean(lvl.audioCodec))) ||
+            (hls.audioTracks && hls.audioTracks.length > 0)
+          );
+          setHasAudio(detectedAudio);
+
+          if (autoPlay) {
+            video.muted = true;
+            video.defaultMuted = true;
+            const playPromise = video.play();
+            if (playPromise !== undefined) {
+              playPromise
+                .then(() => {
+                  setIsPlaying(true);
+                })
+                .catch((err) => {
+                  console.warn('[LivePlayer] Autoplay deferred:', err);
+                  setIsPlaying(false);
+                });
+            }
+          }
+        });
+
+        if (Hls.Events?.AUDIO_TRACKS_UPDATED) {
+          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
+            if (streamSessionRef.current !== sessionId) return;
+            if (data?.audioTracks && data.audioTracks.length > 0) {
+              setHasAudio(true);
+            }
+          });
+        }
+
+        hls.on(Hls.Events.LEVEL_LOADED, (_event, _data) => {
+          if (streamSessionRef.current !== sessionId) return;
+          if (cameraFps) {
+            setVideoStats((prev) => ({
+              ...prev,
+              fps: cameraFps,
+            }));
+          }
+        });
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (streamSessionRef.current !== sessionId) return;
+          if (data.fatal) {
+            clearConnectionTimer();
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR: {
+                // Network error: attempt bounded exponential backoff retry
+                const nextAttempt = retryAttemptRef.current + 1;
+                retryAttemptRef.current = nextAttempt;
+                setRetryAttempt(nextAttempt);
+
                 if (nextAttempt <= MAX_RECONNECT_ATTEMPTS) {
                   updateStatus('RECONNECTING');
                   const delay = nextAttempt * RECONNECT_BASE_DELAY_MS;
@@ -231,7 +250,7 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
                   );
 
                   retryTimeoutRef.current = setTimeout(() => {
-                    if (hlsRef.current) {
+                    if (streamSessionRef.current === sessionId && hlsRef.current) {
                       if (isManifestError) {
                         hlsRef.current.loadSource(streamUrl);
                       }
@@ -245,49 +264,58 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
                   );
                   cleanupPlayer();
                 }
-                return nextAttempt;
-              });
-              break;
+                break;
+              }
 
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              // Non-network media codec stall
-              hls.recoverMediaError();
-              break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                // Non-network media codec stall
+                hls.recoverMediaError();
+                break;
 
-            default:
-              updateStatus('ERROR');
-              setErrorMessage(`Fatal HLS playback error: ${data.details}`);
-              cleanupPlayer();
-              break;
+              default:
+                updateStatus('ERROR');
+                setErrorMessage(`Fatal HLS playback error: ${data.details}`);
+                cleanupPlayer();
+                break;
+            }
           }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // 2. Native HLS support (Safari)
+        video.src = streamUrl;
+        const handleNativeError = () => {
+          if (streamSessionRef.current !== sessionId) return;
+          clearConnectionTimer();
+          updateStatus('OFFLINE');
+          setErrorMessage(`Native HLS stream playback failed for ${streamUrl}. Stream may be offline.`);
+        };
+        video.addEventListener('error', handleNativeError, { once: true });
+        if (autoPlay) {
+          video.play().catch(() => setIsPlaying(false));
         }
-      });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      // 2. Native HLS support (Safari)
-      video.src = streamUrl;
-      const handleNativeError = () => {
+      } else {
+        // 3. Neither supported
         clearConnectionTimer();
-        updateStatus('OFFLINE');
-        setErrorMessage(`Native HLS stream playback failed for ${streamUrl}. Stream may be offline.`);
-      };
-      video.addEventListener('error', handleNativeError, { once: true });
-      if (autoPlay) {
-        video.play().catch(() => setIsPlaying(false));
+        updateStatus('ERROR');
+        setErrorMessage(
+          'Your browser does not support HLS stream playback. Please use a modern browser.'
+        );
       }
-    } else {
-      // 3. Neither supported
+    } catch (err) {
+      if (streamSessionRef.current !== sessionId) return;
       clearConnectionTimer();
       updateStatus('ERROR');
       setErrorMessage(
-        'Your browser does not support HLS stream playback. Please use a modern browser.'
+        err instanceof Error ? `Failed to initialize video engine: ${err.message}` : 'Failed to initialize video engine.'
       );
     }
-  }, [streamUrl, autoPlay, camera, cleanupPlayer, updateStatus, clearConnectionTimer]);
+  }, [streamUrl, autoPlay, cameraId, cameraFps, cleanupPlayer, updateStatus, clearConnectionTimer]);
 
   // Handle streamUrl changes
   useEffect(() => {
+    retryAttemptRef.current = 0;
     setRetryAttempt(0);
-    initializeStream();
+    void initializeStream();
 
     return () => {
       cleanupPlayer();
@@ -311,12 +339,12 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
       if (autoPlay && video.paused) {
         video.muted = true;
         video.defaultMuted = true;
-        video.play().catch(() => {});
+        video.play().catch(() => { });
       }
     };
 
     const handleWaiting = () => {
-      if (playbackStatus === 'PLAYING') {
+      if (playbackStatusRef.current === 'PLAYING') {
         updateStatus('BUFFERING');
       }
     };
@@ -358,7 +386,7 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
     };
-  }, [playbackStatus, updateStatus, autoPlay]);
+  }, [updateStatus, autoPlay]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -382,7 +410,7 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
       video.play().then(() => {
         setIsPlaying(true);
         updateStatus('PLAYING');
-      }).catch(() => {});
+      }).catch(() => { });
     } else {
       video.pause();
       setIsPlaying(false);
@@ -402,9 +430,9 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
     if (!container) return;
 
     if (!document.fullscreenElement) {
-      container.requestFullscreen?.().catch(() => {});
+      container.requestFullscreen?.().catch(() => { });
     } else {
-      document.exitFullscreen?.().catch(() => {});
+      document.exitFullscreen?.().catch(() => { });
     }
   };
 
@@ -571,27 +599,37 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
             <span style={{ color: '#e2e8f0' }}>{camera.source_type || 'RESEARCH_VIDEO'}</span>
           </div>
 
-          <div
-            data-testid="simulated-live-badge"
-            title="Representative corridor recordings replayed over simulated RTSP gateway. Ingestion boundary accepts authorized police CCTV upon operational deployment."
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 8px',
-              borderRadius: '4px',
-              backgroundColor: 'rgba(59, 130, 246, 0.18)',
-              border: '1px solid rgba(59, 130, 246, 0.38)',
-              color: '#93C5FD',
-              fontSize: '10px',
-              fontWeight: 600,
-              fontFamily: 'var(--font-mono)',
-              backdropFilter: 'blur(4px)',
-              letterSpacing: '0.04em',
-            }}
-          >
-            <span>SIMULATED LIVE</span>
-          </div>
+          {(() => {
+            const isRealLive =
+              camera.source_type === 'REAL_RTSP' || camera.source_type === 'REAL_ONVIF';
+            return (
+              <div
+                data-testid="simulated-live-badge"
+                title={
+                  isRealLive
+                    ? 'Live RTSP/ONVIF device camera feed connected via MediaMTX gateway.'
+                    : 'Representative corridor recordings replayed over simulated RTSP gateway. Ingestion boundary accepts authorized police CCTV upon operational deployment.'
+                }
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 8px',
+                  borderRadius: '4px',
+                  backgroundColor: isRealLive ? 'rgba(16, 185, 129, 0.18)' : 'rgba(59, 130, 246, 0.18)',
+                  border: isRealLive ? '1px solid rgba(16, 185, 129, 0.38)' : '1px solid rgba(59, 130, 246, 0.38)',
+                  color: isRealLive ? '#6ee7b7' : '#93C5FD',
+                  fontSize: '10px',
+                  fontWeight: 600,
+                  fontFamily: 'var(--font-mono)',
+                  backdropFilter: 'blur(4px)',
+                  letterSpacing: '0.04em',
+                }}
+              >
+                <span>{isRealLive ? 'LIVE FEED' : 'SIMULATED LIVE'}</span>
+              </div>
+            );
+          })()}
         </div>
 
 
@@ -623,10 +661,10 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
             {camera.health?.fps_actual != null
               ? `${camera.health.fps_actual.toFixed(0)} FPS`
               : videoStats.fps != null
-              ? `${videoStats.fps} FPS`
-              : camera.streams?.[0]?.fps != null
-              ? `${camera.streams[0].fps} FPS`
-              : 'FPS UNAVAILABLE'}
+                ? `${videoStats.fps} FPS`
+                : camera.streams?.[0]?.fps != null
+                  ? `${camera.streams[0].fps} FPS`
+                  : 'FPS UNAVAILABLE'}
           </span>
         </div>
       </div>
@@ -637,172 +675,172 @@ export const LivePlayer: React.FC<LivePlayerProps> = ({
         playbackStatus === 'RECONNECTING' ||
         playbackStatus === 'OFFLINE' ||
         playbackStatus === 'ERROR') && (
-        <div
-          data-testid="player-state-overlay"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            backgroundColor: 'rgba(5, 8, 15, 0.82)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '24px',
-            textAlign: 'center',
-            zIndex: 5,
-            backdropFilter: 'blur(2px)',
-          }}
-        >
-          {playbackStatus === 'CONNECTING' && (
-            <div
-              onClick={() => {
-                const video = videoRef.current;
-                if (video) {
-                  video.muted = true;
-                  video.play().catch(() => {});
-                }
-              }}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
+          <div
+            data-testid="player-state-overlay"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              backgroundColor: 'rgba(5, 8, 15, 0.82)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px',
+              textAlign: 'center',
+              zIndex: 5,
+              backdropFilter: 'blur(2px)',
+            }}
+          >
+            {playbackStatus === 'CONNECTING' && (
               <div
-                style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '50%',
-                  border: '3px solid var(--accent-subtle)',
-                  borderTopColor: 'var(--accent-primary)',
-                  animation: 'spin 1s linear infinite',
-                  marginBottom: '16px',
+                onClick={() => {
+                  const video = videoRef.current;
+                  if (video) {
+                    video.muted = true;
+                    video.play().catch(() => { });
+                  }
                 }}
-              />
-              <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>
-                Connecting to Live Stream
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                {streamUrl}
-              </div>
-            </div>
-          )}
-
-          {playbackStatus === 'BUFFERING' && (
-            <>
-              <div
                 style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '50%',
-                  border: '3px solid rgba(245, 158, 11, 0.2)',
-                  borderTopColor: 'var(--color-warning)',
-                  animation: 'spin 1s linear infinite',
-                  marginBottom: '12px',
-                }}
-              />
-              <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-warning)' }}>
-                Buffering Live Feed...
-              </div>
-            </>
-          )}
-
-          {playbackStatus === 'RECONNECTING' && (
-            <>
-              <div
-                style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '50%',
-                  border: '3px solid rgba(245, 158, 11, 0.2)',
-                  borderTopColor: 'var(--color-warning)',
-                  animation: 'spin 1s linear infinite',
-                  marginBottom: '16px',
-                }}
-              />
-              <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-warning)', marginBottom: '6px' }}>
-                Stream Disconnected — Reconnecting
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', maxWidth: '420px', marginBottom: '16px' }}>
-                {errorMessage}
-              </div>
-              <button
-                type="button"
-                data-testid="manual-reconnect-button"
-                onClick={handleManualRetry}
-                style={{
-                  padding: '8px 16px',
-                  backgroundColor: 'var(--bg-elevated)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: '6px',
-                  color: 'var(--text-primary)',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <RotateCcw size={14} />
-                Retry Immediately
-              </button>
-            </>
-          )}
-
-          {(playbackStatus === 'OFFLINE' || playbackStatus === 'ERROR') && (
-            <>
-              <div
-                style={{
-                  width: '48px',
-                  height: '48px',
-                  borderRadius: '50%',
-                  backgroundColor: 'rgba(215, 25, 63, 0.12)',
-                  border: '1px solid rgba(215, 25, 63, 0.3)',
-                  display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  marginBottom: '16px',
+                  cursor: 'pointer',
                 }}
               >
-                <AlertTriangle size={24} color="var(--accent-primary)" />
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    border: '3px solid var(--accent-subtle)',
+                    borderTopColor: 'var(--accent-primary)',
+                    animation: 'spin 1s linear infinite',
+                    marginBottom: '16px',
+                  }}
+                />
+                <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>
+                  Connecting to Live Stream
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  {streamUrl}
+                </div>
               </div>
-              <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px' }}>
-                {playbackStatus === 'OFFLINE' ? 'Stream Unavailable' : 'Stream Playback Error'}
-              </div>
-              <div
-                style={{
-                  fontSize: '12px',
-                  color: 'var(--text-secondary)',
-                  maxWidth: '480px',
-                  lineHeight: '1.5',
-                  marginBottom: '20px',
-                }}
-              >
-                {errorMessage || 'Failed to establish connection with video streaming gateway.'}
-              </div>
-              <button
-                type="button"
-                data-testid="manual-reconnect-button"
-                className="btn-primary"
-                onClick={handleManualRetry}
-                style={{
-                  padding: '9px 18px',
-                  fontSize: '12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <RotateCcw size={14} />
-                Reconnect Stream
-              </button>
-            </>
-          )}
-        </div>
-      )}
+            )}
+
+            {playbackStatus === 'BUFFERING' && (
+              <>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '50%',
+                    border: '3px solid rgba(245, 158, 11, 0.2)',
+                    borderTopColor: 'var(--color-warning)',
+                    animation: 'spin 1s linear infinite',
+                    marginBottom: '12px',
+                  }}
+                />
+                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-warning)' }}>
+                  Buffering Live Feed...
+                </div>
+              </>
+            )}
+
+            {playbackStatus === 'RECONNECTING' && (
+              <>
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    border: '3px solid rgba(245, 158, 11, 0.2)',
+                    borderTopColor: 'var(--color-warning)',
+                    animation: 'spin 1s linear infinite',
+                    marginBottom: '16px',
+                  }}
+                />
+                <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-warning)', marginBottom: '6px' }}>
+                  Stream Disconnected — Reconnecting
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', maxWidth: '420px', marginBottom: '16px' }}>
+                  {errorMessage}
+                </div>
+                <button
+                  type="button"
+                  data-testid="manual-reconnect-button"
+                  onClick={handleManualRetry}
+                  style={{
+                    padding: '8px 16px',
+                    backgroundColor: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: '6px',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  Retry Immediately
+                </button>
+              </>
+            )}
+
+            {(playbackStatus === 'OFFLINE' || playbackStatus === 'ERROR') && (
+              <>
+                <div
+                  style={{
+                    width: '48px',
+                    height: '48px',
+                    borderRadius: '50%',
+                    backgroundColor: 'rgba(215, 25, 63, 0.12)',
+                    border: '1px solid rgba(215, 25, 63, 0.3)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginBottom: '16px',
+                  }}
+                >
+                  <AlertTriangle size={24} color="var(--accent-primary)" />
+                </div>
+                <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px' }}>
+                  {playbackStatus === 'OFFLINE' ? 'Stream Unavailable' : 'Stream Playback Error'}
+                </div>
+                <div
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    maxWidth: '480px',
+                    lineHeight: '1.5',
+                    marginBottom: '20px',
+                  }}
+                >
+                  {errorMessage || 'Failed to establish connection with video streaming gateway.'}
+                </div>
+                <button
+                  type="button"
+                  data-testid="manual-reconnect-button"
+                  className="btn-primary"
+                  onClick={handleManualRetry}
+                  style={{
+                    padding: '9px 18px',
+                    fontSize: '12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  Reconnect Stream
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
       {/* Bottom Control Bar */}
       <div

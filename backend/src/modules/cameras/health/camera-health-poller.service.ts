@@ -6,6 +6,7 @@ import {
   Inject,
   Optional,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { MediaGatewayService } from '../media-gateway.service';
@@ -66,6 +67,8 @@ export class CameraHealthPollerService implements OnModuleInit, OnModuleDestroy 
 
   // In-memory runtime state dictionary (per-camera)
   private readonly runtimeStates = new Map<string, CameraRuntimeHealth>();
+  private readonly instanceId = crypto.randomUUID();
+  private readonly dbPageSize: number;
 
   // Timer loop control
   private pollTimeout: NodeJS.Timeout | null = null;
@@ -116,6 +119,10 @@ export class CameraHealthPollerService implements OnModuleInit, OnModuleDestroy 
     );
     this.redispatchCooldownMs = parseInt(
       this.configService.get<string>('CAMERA_HEALTH_REDISPATCH_COOLDOWN_MS', '30000'),
+      10,
+    );
+    this.dbPageSize = parseInt(
+      this.configService.get<string>('CAMERA_HEALTH_DB_PAGE_SIZE', '500'),
       10,
     );
     this.autoStart =
@@ -170,6 +177,7 @@ export class CameraHealthPollerService implements OnModuleInit, OnModuleDestroy 
         }
       }
     }, delayMs);
+    this.pollTimeout?.unref?.();
   }
 
   /**
@@ -182,29 +190,27 @@ export class CameraHealthPollerService implements OnModuleInit, OnModuleDestroy 
       return;
     }
 
+    // Distributed replica coordination: only leader replica polls during this interval when Redis is active
+    const leaderTtl = Math.max(5, Math.floor(this.pollIntervalMs / 1000) - 1);
+    const leaderAcquired =
+      typeof this.redisClient?.setNxEx === 'function'
+        ? await this.redisClient.setNxEx(
+            'gujcamera:leader:health-poller',
+            this.instanceId,
+            leaderTtl,
+          )
+        : null;
+    if (leaderAcquired === false) {
+      this.logger.debug('[HealthPoller] Another replica holds the polling lease; skipping cycle');
+      return;
+    }
+
     this.isPolling = true;
     const startTime = Date.now();
     this.metrics.totalPollCycles += 1;
 
     try {
-      // 1. Fetch active registered cameras from database
-      const activeCameras = await this.prisma.camera.findMany({
-        where: { isActive: true },
-        include: {
-          streams: true,
-          health: true,
-          credential: { select: { id: true, credentialType: true } },
-        },
-      });
-
-      this.metrics.camerasChecked = activeCameras.length;
-
-      if (activeCameras.length === 0) {
-        this.metrics.lastPollDurationMs = Date.now() - startTime;
-        return;
-      }
-
-      // 2. Query MediaMTX path readiness in a single batch call (scalable toward large fleets)
+      // 1. Query MediaMTX path readiness once for the entire cycle
       let pathStates = new Map<string, any>();
       let mediaMtxAvailable = false;
 
@@ -219,25 +225,67 @@ export class CameraHealthPollerService implements OnModuleInit, OnModuleDestroy 
         }
       }
 
-      // 3. Process each camera with bounded concurrency
+      // 2. Cursor-paginated keyset iteration across active cameras (bounded RAM for 80k+ fleet)
+      const pageLimit = Math.max(50, this.dbPageSize || 500);
+      let cursorId: string | undefined;
+      let totalChecked = 0;
       let onlineCount = 0;
       let degradedCount = 0;
       let offlineCount = 0;
       let errorCount = 0;
 
-      for (let i = 0; i < activeCameras.length; i += this.batchSize) {
-        const batch = activeCameras.slice(i, i + this.batchSize);
-        await Promise.all(
-          batch.map(async (camera) => {
-            const status = await this.evaluateCameraHealth(camera, pathStates, mediaMtxAvailable);
-            if (status === OperationalStatus.ONLINE) onlineCount++;
-            else if (status === OperationalStatus.DEGRADED) degradedCount++;
-            else if (status === OperationalStatus.OFFLINE) offlineCount++;
-            else if (status === OperationalStatus.ERROR) errorCount++;
-          }),
-        );
+      while (!this.isDestroyed) {
+        const pageCameras = await this.prisma.camera.findMany({
+          where: { isActive: true },
+          take: pageLimit,
+          ...(cursorId ? { skip: 1, cursor: { id: cursorId } } : {}),
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            operationalStatus: true,
+            isActive: true,
+            protocol: true,
+            streams: {
+              select: { id: true, urlOrHandle: true },
+            },
+            health: {
+              select: { status: true, lastHeartbeat: true, fpsActual: true, packetLoss: true },
+            },
+          },
+        });
+
+        if (!pageCameras || pageCameras.length === 0) {
+          break;
+        }
+
+        totalChecked += pageCameras.length;
+
+        for (let i = 0; i < pageCameras.length; i += this.batchSize) {
+          const batch = pageCameras.slice(i, i + this.batchSize);
+          await Promise.all(
+            batch.map(async (camera) => {
+              const status = await this.evaluateCameraHealth(camera, pathStates, mediaMtxAvailable);
+              if (status === OperationalStatus.ONLINE) onlineCount++;
+              else if (status === OperationalStatus.DEGRADED) degradedCount++;
+              else if (status === OperationalStatus.OFFLINE) offlineCount++;
+              else if (status === OperationalStatus.ERROR) errorCount++;
+            }),
+          );
+        }
+
+        if (pageCameras.length < pageLimit) {
+          break;
+        }
+
+        const nextCursor = pageCameras[pageCameras.length - 1].id;
+        if (!nextCursor || nextCursor === cursorId) {
+          break;
+        }
+        cursorId = nextCursor;
       }
 
+      this.metrics.camerasChecked = totalChecked;
       this.metrics.camerasOnline = onlineCount;
       this.metrics.camerasDegraded = degradedCount;
       this.metrics.camerasOffline = offlineCount;

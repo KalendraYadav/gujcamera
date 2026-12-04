@@ -22,6 +22,7 @@ docker compose up -d video-gateway stream-simulator
 
 
 STEP 3 — Verify containers
+
 --------------------------------
 docker ps
 

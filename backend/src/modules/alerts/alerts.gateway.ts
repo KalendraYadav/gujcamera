@@ -12,10 +12,13 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, WebSocket } from 'ws';
-import { Logger, Injectable } from '@nestjs/common';
+import { Logger, Injectable, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { IncomingMessage } from 'http';
+import { getJwtSecret } from '../../common/config/security-config.util';
+import { isOriginAllowed, parseCorsOrigins } from '../../common/config/cors.config';
+import { UsersService } from '../users/users.service';
 
 export interface AuthenticatedClientContext {
   userId: string;
@@ -50,6 +53,7 @@ export class AlertsGateway
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    @Optional() private readonly usersService?: UsersService,
   ) {}
 
   afterInit(server: Server) {
@@ -59,7 +63,19 @@ export class AlertsGateway
   async handleConnection(client: WebSocket, req: IncomingMessage) {
     this.logger.debug('New WebSocket connection attempt on /ws/alerts');
 
-    // 1. Try immediate authentication from HTTP headers or URL query parameter
+    // Enforce browser Origin allowlist during WebSocket handshake
+    const origin = req.headers.origin;
+    if (origin) {
+      const configuredOrigins = parseCorsOrigins(this.configService.get<string>('CORS_ORIGINS'));
+      const nodeEnv = this.configService.get<string>('NODE_ENV');
+      if (!isOriginAllowed(origin, configuredOrigins, nodeEnv)) {
+        this.logger.warn(`Rejected WebSocket connection from disallowed Origin: ${origin}`);
+        this.rejectClient(client, 'FORBIDDEN_ORIGIN', 'WebSocket origin not permitted', 4403);
+        return;
+      }
+    }
+
+    // 1. Try immediate authentication from HTTP headers or Sec-WebSocket-Protocol
     const tokenFromHeader = this.extractTokenFromRequest(req);
     if (tokenFromHeader) {
       const authResult = await this.validateToken(tokenFromHeader);
@@ -126,8 +142,27 @@ export class AlertsGateway
     }
   }
 
+  private isClientAuthorizedForAlert(context: AuthenticatedClientContext, alert: any): boolean {
+    if (context.role === 'SUPER_ADMIN') {
+      return true;
+    }
+    if (!context.departmentId) {
+      return false;
+    }
+
+    const cameraDeptId =
+      alert?.source_sighting?.camera?.department?.id ||
+      alert?.sighting?.camera?.department?.id ||
+      alert?.sighting?.camera?.departmentId;
+    const watchlistDeptId =
+      alert?.watchlist_match?.watchlist?.department?.id ||
+      alert?.watchlistEntry?.watchlist?.departmentId;
+
+    return cameraDeptId === context.departmentId || watchlistDeptId === context.departmentId;
+  }
+
   /**
-   * Broadcast newly created alert to all authenticated and authorized clients
+   * Broadcast newly created alert to all authenticated and authorized clients within department scope
    */
   broadcastAlert(alert: any) {
     if (this.authenticatedClients.size === 0) {
@@ -143,19 +178,19 @@ export class AlertsGateway
 
     let deliveredCount = 0;
     for (const [client, context] of this.authenticatedClients.entries()) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && this.isClientAuthorizedForAlert(context, alert)) {
         this.safeSend(client, payload);
         deliveredCount++;
       }
     }
 
     this.logger.log(
-      `[WS Broadcast] Alert '${alert.id}' (${alert.severity}) broadcast to ${deliveredCount}/${this.authenticatedClients.size} authenticated clients`,
+      `[WS Broadcast] Alert '${alert.id}' (${alert.severity}) broadcast to ${deliveredCount}/${this.authenticatedClients.size} authorized clients`,
     );
   }
 
   /**
-   * Broadcast alert status transition (acknowledged, investigating, resolved, dismissed)
+   * Broadcast alert status transition (acknowledged, investigating, resolved, dismissed) within department scope
    */
   broadcastAlertUpdate(alert: any) {
     if (this.authenticatedClients.size === 0) {
@@ -168,14 +203,16 @@ export class AlertsGateway
       timestamp: new Date().toISOString(),
     };
 
-    for (const [client] of this.authenticatedClients.entries()) {
-      if (client.readyState === WebSocket.OPEN) {
+    let deliveredCount = 0;
+    for (const [client, context] of this.authenticatedClients.entries()) {
+      if (client.readyState === WebSocket.OPEN && this.isClientAuthorizedForAlert(context, alert)) {
         this.safeSend(client, payload);
+        deliveredCount++;
       }
     }
 
     this.logger.log(
-      `[WS Broadcast] Alert update '${alert.id}' (${alert.status}) broadcast to ${this.authenticatedClients.size} clients`,
+      `[WS Broadcast] Alert update '${alert.id}' (${alert.status}) broadcast to ${deliveredCount}/${this.authenticatedClients.size} authorized clients`,
     );
   }
 
@@ -231,19 +268,37 @@ export class AlertsGateway
     }
 
     try {
-      const secret = this.configService.get<string>('JWT_SECRET');
+      const secret = getJwtSecret(this.configService);
       const decoded: any = await this.jwtService.verifyAsync(token, { secret });
 
       if (!decoded || !decoded.sub || !decoded.role) {
         return { valid: false, errorCode: 'UNAUTHORIZED', message: 'Malformed token payload' };
       }
 
+      let resolvedRole = decoded.role;
+      let resolvedDepartmentId = decoded.departmentId;
+      let resolvedEmail = decoded.email || 'unknown';
+
+      if (this.usersService) {
+        const activeUser = await this.usersService.findById(decoded.sub);
+        if (!activeUser || !activeUser.isActive) {
+          return {
+            valid: false,
+            errorCode: 'UNAUTHORIZED',
+            message: 'User account is inactive or revoked',
+          };
+        }
+        resolvedRole = activeUser.role.name;
+        resolvedDepartmentId = activeUser.departmentId;
+        resolvedEmail = activeUser.email;
+      }
+
       // Role check: Only authorized law enforcement roles can subscribe to live alerts
-      if (!AUTHORIZED_ROLES.has(decoded.role)) {
+      if (!AUTHORIZED_ROLES.has(resolvedRole)) {
         return {
           valid: false,
           errorCode: 'FORBIDDEN_RESOURCE',
-          message: `Role '${decoded.role}' is not authorized to subscribe to live alert telemetry`,
+          message: `Role '${resolvedRole}' is not authorized to subscribe to live alert telemetry`,
         };
       }
 
@@ -251,9 +306,9 @@ export class AlertsGateway
         valid: true,
         context: {
           userId: decoded.sub,
-          email: decoded.email || 'unknown',
-          role: decoded.role,
-          departmentId: decoded.departmentId,
+          email: resolvedEmail,
+          role: resolvedRole,
+          departmentId: resolvedDepartmentId,
           connectedAt: new Date(),
         },
       };
@@ -267,7 +322,7 @@ export class AlertsGateway
   }
 
   /**
-   * Extract token from HTTP upgrade request (header or query param)
+   * Extract token from HTTP upgrade request (Authorization header or Sec-WebSocket-Protocol only; query strings disallowed)
    */
   private extractTokenFromRequest(req: IncomingMessage): string | null {
     // 1. Authorization header: Bearer <token>
@@ -276,14 +331,12 @@ export class AlertsGateway
       return authHeader.substring(7).trim();
     }
 
-    // 2. Query parameter: ?token=<token>
-    if (req.url && req.url.includes('token=')) {
-      try {
-        const url = new URL(req.url, 'http://localhost');
-        const token = url.searchParams.get('token');
-        if (token) return token.trim();
-      } catch {
-        // Ignore URL parse error
+    // 2. Optional Sec-WebSocket-Protocol: "bearer, <token>"
+    const proto = req.headers['sec-websocket-protocol'];
+    if (typeof proto === 'string' && proto.toLowerCase().includes('bearer,')) {
+      const parts = proto.split(',').map((s) => s.trim());
+      if (parts.length >= 2 && parts[0].toLowerCase() === 'bearer' && parts[1]) {
+        return parts[1];
       }
     }
 

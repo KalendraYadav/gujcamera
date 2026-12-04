@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { Modal } from '@/components/ui/Modal';
 import { watchlistsApi } from '@/lib/api/watchlists';
 import {
   Watchlist,
@@ -167,11 +168,12 @@ export default function WatchlistPage() {
   // Handle Deactivate Entry
   const handleDeactivateEntry = async (entryId: string) => {
     if (!selectedWatchlist) return;
+    setError(null);
     try {
       await watchlistsApi.deactivateEntry(entryId);
       await loadEntries(selectedWatchlist.id);
     } catch (err: any) {
-      alert(`Deactivation failed: ${err.message}`);
+      setError(`Deactivation failed: ${err?.message || 'Unable to update entry'}`);
     }
   };
 
@@ -271,14 +273,7 @@ export default function WatchlistPage() {
         )}
 
         {/* Master-Detail Layout */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(280px, 340px) 1fr',
-            gap: 'var(--space-4)',
-            alignItems: 'start',
-          }}
-        >
+        <div className="responsive-split-master">
           {/* Left Column: Watchlist Catalog */}
           <div
             className="netrava-card"
@@ -340,17 +335,22 @@ export default function WatchlistPage() {
                     const isSelected = selectedWatchlist?.id === w.id;
                     const plateCount = w.entries_count ?? w.entry_count ?? w.entries?.length ?? 0;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={w.id}
                         id={`watchlist-item-${w.id}`}
                         onClick={() => setSelectedWatchlist(w)}
+                        aria-pressed={isSelected}
                         className={`netrava-nav-link ${isSelected ? 'active' : ''}`}
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: 'stretch',
+                          width: '100%',
+                          border: 'none',
                           padding: '10px 12px',
                           textAlign: 'left',
+                          cursor: 'pointer',
                         }}
                       >
                         <div style={{ fontSize: '13px', fontWeight: 700, color: 'inherit', marginBottom: '4px' }}>
@@ -362,7 +362,7 @@ export default function WatchlistPage() {
                             {plateCount} {plateCount === 1 ? 'plate' : 'plates'}
                           </span>
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -557,29 +557,13 @@ export default function WatchlistPage() {
         </div>
 
         {/* Modal: Create Watchlist */}
-        {showAddWatchlistModal && (
-          <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(5, 8, 15, 0.85)',
-              backdropFilter: 'blur(12px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 1000,
-              padding: '16px',
-            }}
-          >
-            <div
-              className="netrava-card"
-              style={{
-                maxWidth: '480px',
-                width: '100%',
-                padding: '24px',
-                boxShadow: 'var(--shadow-modal)',
-              }}
-            >
+        <Modal
+          isOpen={showAddWatchlistModal}
+          onClose={() => setShowAddWatchlistModal(false)}
+          title="Create New Police Watchlist"
+          maxWidth="480px"
+          style={{ padding: '24px' }}
+        >
               <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '16px', margin: 0 }}>
                 Create New Police Watchlist
               </h3>
@@ -592,10 +576,11 @@ export default function WatchlistPage() {
 
               <form onSubmit={handleCreateWatchlist} style={{ marginTop: '12px' }}>
                 <div style={{ marginBottom: '12px' }}>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                  <label htmlFor="watchlist-name-input" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                     Watchlist Name *
                   </label>
                   <input
+                    id="watchlist-name-input"
                     type="text"
                     required
                     className="netrava-input"
@@ -611,10 +596,11 @@ export default function WatchlistPage() {
                 </div>
 
                 <div style={{ marginBottom: '16px' }}>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                  <label htmlFor="watchlist-owner-input" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                     Owner Unit / Division *
                   </label>
                   <input
+                    id="watchlist-owner-input"
                     type="text"
                     required
                     className="netrava-input"
@@ -654,34 +640,16 @@ export default function WatchlistPage() {
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </Modal>
 
         {/* Modal: Add Flagged Plate */}
-        {showAddEntryModal && (
-          <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(5, 8, 15, 0.85)',
-              backdropFilter: 'blur(12px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 1000,
-              padding: '16px',
-            }}
-          >
-            <div
-              className="netrava-card"
-              style={{
-                maxWidth: '480px',
-                width: '100%',
-                padding: '24px',
-                boxShadow: 'var(--shadow-modal)',
-              }}
-            >
+        <Modal
+          isOpen={showAddEntryModal}
+          onClose={() => setShowAddEntryModal(false)}
+          title={`Flag License Plate in ${selectedWatchlist?.name || 'Watchlist'}`}
+          maxWidth="480px"
+          style={{ padding: '24px' }}
+        >
               <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '16px', margin: 0 }}>
                 Flag License Plate in {selectedWatchlist?.name}
               </h3>
@@ -694,10 +662,11 @@ export default function WatchlistPage() {
 
               <form onSubmit={handleAddEntry} style={{ marginTop: '12px' }}>
                 <div style={{ marginBottom: '12px' }}>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                  <label htmlFor="flagged-plate-input" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                     License Plate (Auto-Normalized) *
                   </label>
                   <input
+                    id="flagged-plate-input"
                     type="text"
                     required
                     className="netrava-input"
@@ -715,10 +684,11 @@ export default function WatchlistPage() {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '12px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                    <label htmlFor="flagged-category-select" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                       Category *
                     </label>
                     <select
+                      id="flagged-category-select"
                       value={newCategory}
                       className="netrava-input"
                       onChange={(e) => setNewCategory(e.target.value)}
@@ -737,10 +707,11 @@ export default function WatchlistPage() {
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                    <label htmlFor="flagged-priority-select" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                       Alert Priority *
                     </label>
                     <select
+                      id="flagged-priority-select"
                       value={newPriority}
                       className="netrava-input"
                       onChange={(e) => setNewPriority(e.target.value as AlertSeverity)}
@@ -759,10 +730,11 @@ export default function WatchlistPage() {
                 </div>
 
                 <div style={{ marginBottom: '16px' }}>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
+                  <label htmlFor="flagged-reason-input" style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px', fontWeight: 600 }}>
                     Reason / FIR Reference *
                   </label>
                   <textarea
+                    id="flagged-reason-input"
                     rows={2}
                     required
                     className="netrava-input"
@@ -803,9 +775,7 @@ export default function WatchlistPage() {
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </Modal>
       </div>
     </AppShell>
   );

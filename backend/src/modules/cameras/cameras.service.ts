@@ -29,6 +29,7 @@ import {
   stripCredentialsFromUrl,
   extractCredentialsFromUrl,
 } from '../../common/utils/url-sanitizer.util';
+import { validateOutboundCameraUrl } from '../../common/utils/ssrf-guard.util';
 
 @Injectable()
 export class CamerasService implements OnModuleInit {
@@ -287,7 +288,7 @@ export class CamerasService implements OnModuleInit {
         },
       });
 
-      // Secure Credential Vault Storage (AES-256-GCM authenticated encryption)
+      // Secure Credential Vault Storage (AES-256-GCM authenticated encryption inside same DB tx)
       if (this.credentialStore && hasCredentialsToStore) {
         await this.credentialStore.storeCredential(
           camera.id,
@@ -297,6 +298,7 @@ export class CamerasService implements OnModuleInit {
             token: credentialToken,
           },
           dto.protocol === CameraProtocol.ONVIF ? CredentialType.ONVIF_TOKEN : CredentialType.BASIC_AUTH,
+          tx,
         );
 
         // Audit Log for credential configuration (never logging secrets)
@@ -369,13 +371,45 @@ export class CamerasService implements OnModuleInit {
     return this.sanitizeCamera(createdCamera);
   }
 
+  private resolveEffectiveDepartmentId(
+    requestedDeptId: string | undefined,
+    user?: AuthenticatedUser,
+  ): string | undefined {
+    if (!user) return requestedDeptId;
+    const isGlobal = user.role === 'SUPER_ADMIN' || user.role === 'SYSTEM_AUDITOR';
+    if (isGlobal) {
+      return requestedDeptId;
+    }
+    if (requestedDeptId && user.departmentId && requestedDeptId !== user.departmentId) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Cannot access camera resources outside your assigned department',
+      });
+    }
+    return user.departmentId || requestedDeptId;
+  }
+
+  private assertCameraDepartmentAccess(cameraDepartmentId: string, user?: AuthenticatedUser) {
+    if (!user) return;
+    if (user.role === 'SUPER_ADMIN' || user.role === 'SYSTEM_AUDITOR') return;
+    if (user.departmentId && cameraDepartmentId !== user.departmentId) {
+      throw new ForbiddenException({
+        error_code: 'DEPARTMENT_ACCESS_DENIED',
+        message: 'Camera belongs to another department jurisdiction',
+      });
+    }
+  }
+
   /**
    * List cameras with optional PostGIS Bounding Box filtering, status, and department scoping
    */
-  async findCameras(query: CameraQueryDto) {
+  async findCameras(query: CameraQueryDto, user?: AuthenticatedUser) {
     const limit = query.limit || 20;
     const isActive = query.is_active !== undefined ? query.is_active : true;
-    const departmentId = query.department_id || query.departmentId;
+    const departmentId = this.resolveEffectiveDepartmentId(
+      query.department_id || query.departmentId,
+      user,
+    );
 
     // Check if Bounding Box query is requested
     if (query.bbox) {
@@ -420,28 +454,58 @@ export class CamerasService implements OnModuleInit {
         conditions.push(Prisma.sql`c.department_id = ${departmentId}::uuid`);
       }
 
+      const baseWhereSql = Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
+
+      // Resolve keyset cursor boundary if provided
+      if (query.cursor && this.isValidUUID(query.cursor)) {
+        const cursorRow = await this.prisma.camera.findUnique({
+          where: { id: query.cursor },
+          select: { createdAt: true, id: true },
+        });
+        if (cursorRow) {
+          conditions.push(
+            Prisma.sql`(c.created_at < ${cursorRow.createdAt} OR (c.created_at = ${cursorRow.createdAt} AND c.id::text < ${cursorRow.id}))`,
+          );
+        }
+      }
+
       const whereSql = Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
 
-      const matchingRows: Array<{ id: string }> = await this.prisma.$queryRaw`
-        SELECT c.id
-        FROM cameras c
-        ${whereSql}
-        ORDER BY c.created_at DESC
-        LIMIT ${limit}
-      `;
+      const [matchingRows, countRows] = await Promise.all([
+        this.prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT c.id
+          FROM cameras c
+          ${whereSql}
+          ORDER BY c.created_at DESC, c.id DESC
+          LIMIT ${limit + 1}
+        `,
+        this.prisma.$queryRaw<Array<{ total: bigint | number }>>`
+          SELECT COUNT(*)::bigint AS total
+          FROM cameras c
+          ${baseWhereSql}
+        `,
+      ]);
 
-      if (matchingRows.length === 0) {
+      const totalMatching = Number(countRows?.[0]?.total ?? matchingRows.length);
+      let nextCursor: string | null = null;
+      const pageRows = [...matchingRows];
+      if (pageRows.length > limit) {
+        const overflow = pageRows.pop();
+        nextCursor = pageRows.length > 0 ? pageRows[pageRows.length - 1].id : overflow?.id || null;
+      }
+
+      if (pageRows.length === 0) {
         return {
           data: [],
           pagination: {
             limit,
-            total: 0,
+            total: totalMatching,
             next_cursor: null,
           },
         };
       }
 
-      const cameraIds = matchingRows.map((r) => r.id);
+      const cameraIds = pageRows.map((r) => r.id);
       const cameras = await this.prisma.camera.findMany({
         where: { id: { in: cameraIds } },
         include: {
@@ -461,13 +525,14 @@ export class CamerasService implements OnModuleInit {
         data: ordered.map((c) => this.sanitizeCamera(c)),
         pagination: {
           limit,
-          total: ordered.length,
-          next_cursor: ordered.length === limit ? ordered[ordered.length - 1].id : null,
+          total: totalMatching,
+          next_cursor: nextCursor,
         },
       };
     }
 
-    // Standard non-spatial query via Prisma ORM
+    // Standard non-spatial query via Prisma ORM (all filters applied BEFORE pagination)
+    const sourceTypeWhere = this.buildSourceTypePrismaFilter(query.source_type);
     const whereClause: Prisma.CameraWhereInput = {
       isActive,
       ...(query.status && { operationalStatus: query.status }),
@@ -477,26 +542,29 @@ export class CamerasService implements OnModuleInit {
           district: { contains: query.city, mode: 'insensitive' },
         },
       }),
+      ...(sourceTypeWhere && sourceTypeWhere),
     };
 
-    const cameras = await this.prisma.camera.findMany({
-      where: whereClause,
-      take: limit,
-      ...(query.cursor && {
-        skip: 1,
-        cursor: { id: query.cursor },
+    const [cameras, totalCount] = await Promise.all([
+      this.prisma.camera.findMany({
+        where: whereClause,
+        take: limit,
+        ...(query.cursor && {
+          skip: 1,
+          cursor: { id: query.cursor },
+        }),
+        orderBy: { createdAt: 'desc' },
+        include: {
+          department: { select: { id: true, name: true } },
+          location: { select: { address: true, zone: true, district: true } },
+          streams: { select: { id: true, codec: true, resolution: true, fps: true, urlOrHandle: true } },
+          health: { select: { status: true, lastHeartbeat: true, fpsActual: true, packetLoss: true } },
+          credential: { select: { id: true, credentialType: true } },
+        },
       }),
-      orderBy: { createdAt: 'desc' },
-      include: {
-        department: { select: { id: true, name: true } },
-        location: { select: { address: true, zone: true, district: true } },
-        streams: { select: { id: true, codec: true, resolution: true, fps: true, urlOrHandle: true } },
-        health: { select: { status: true, lastHeartbeat: true, fpsActual: true, packetLoss: true } },
-        credential: { select: { id: true, credentialType: true } },
-      },
-    });
+      this.prisma.camera.count({ where: whereClause }),
+    ]);
 
-    const totalCount = await this.prisma.camera.count({ where: whereClause });
     let sanitized = cameras.map((c) => this.sanitizeCamera(c));
 
     if (query.source_type) {
@@ -507,22 +575,70 @@ export class CamerasService implements OnModuleInit {
       data: sanitized,
       pagination: {
         limit,
-        total: query.source_type ? sanitized.length : totalCount,
+        total: query.source_type ? Math.min(totalCount, sanitized.length === cameras.length ? totalCount : sanitized.length) : totalCount,
         next_cursor: cameras.length === limit ? cameras[cameras.length - 1].id : null,
       },
     };
+  }
+
+  private buildSourceTypePrismaFilter(sourceType?: string): Prisma.CameraWhereInput | null {
+    if (!sourceType) return null;
+    const normalized = sourceType.trim().toUpperCase();
+    switch (normalized) {
+      case 'RESEARCH_VIDEO':
+        return {
+          OR: [
+            { streams: { some: { urlOrHandle: { contains: 'demo-traffic' } } } },
+            { name: { contains: 'RESEARCH' } },
+            { name: { contains: 'Expressway' } },
+            { name: { contains: 'SUR' } },
+            { name: { contains: 'VAD' } },
+            { name: { contains: 'RJK' } },
+          ],
+        };
+      case 'DEMO_FILE':
+        return { streams: { some: { urlOrHandle: { contains: 'mock://' } } } };
+      case 'REAL_ONVIF':
+        return {
+          protocol: CameraProtocol.ONVIF,
+          AND: [
+            { streams: { none: { urlOrHandle: { contains: 'simulator' } } } },
+            { streams: { none: { urlOrHandle: { contains: 'video-gateway' } } } },
+            { streams: { none: { urlOrHandle: { contains: 'mock://' } } } },
+          ],
+        };
+      case 'REAL_RTSP':
+        return {
+          protocol: CameraProtocol.RTSP,
+          AND: [
+            { streams: { none: { urlOrHandle: { contains: 'simulator' } } } },
+            { streams: { none: { urlOrHandle: { contains: 'video-gateway' } } } },
+            { streams: { none: { urlOrHandle: { contains: 'mock://' } } } },
+          ],
+        };
+      case 'SYNTHETIC_STREAM':
+        return {
+          OR: [
+            { streams: { some: { urlOrHandle: { contains: 'simulator' } } } },
+            { streams: { some: { urlOrHandle: { contains: 'video-gateway' } } } },
+          ],
+        };
+      default:
+        return null;
+    }
   }
 
   /**
    * Find nearby cameras using true PostGIS geography distance calculation (WGS-84 Great-Circle)
    * Unit of search radius: METERS
    */
-  async findNearbyCameras(query: NearbyCameraQueryDto) {
+  async findNearbyCameras(query: NearbyCameraQueryDto, user?: AuthenticatedUser) {
     const lat = Number(query.lat);
     const rawLng = query.lng !== undefined ? query.lng : query.long;
     const lng = Number(rawLng);
     const radiusMeters = Number(query.radius);
     const limit = query.limit || 20;
+    const scopedDeptId = this.resolveEffectiveDepartmentId(undefined, user);
 
     if (query.lat === undefined || isNaN(lat) || lat < -90 || lat > 90) {
       throw new BadRequestException({
@@ -556,6 +672,7 @@ export class CamerasService implements OnModuleInit {
         )::numeric, 2) AS distance_meters
       FROM cameras c
       WHERE c.is_active = true
+        ${scopedDeptId ? Prisma.sql`AND c.department_id = ${scopedDeptId}::uuid` : Prisma.empty}
         AND ST_DWithin(
           ST_SetSRID(ST_MakePoint(c.long::float, c.lat::float), 4326)::geography,
           ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)::geography,
@@ -619,7 +736,7 @@ export class CamerasService implements OnModuleInit {
   /**
    * Get single camera deep-dive record with location, stream, and health details
    */
-  async findCameraById(id: string) {
+  async findCameraById(id: string, user?: AuthenticatedUser) {
     if (!this.isValidUUID(id)) {
       throw new BadRequestException({
         error_code: 'BAD_REQUEST',
@@ -644,6 +761,8 @@ export class CamerasService implements OnModuleInit {
         message: `Camera with ID '${id}' not found`,
       });
     }
+
+    this.assertCameraDepartmentAccess(camera.departmentId, user);
 
     return this.sanitizeCamera(camera);
   }
@@ -971,7 +1090,7 @@ export class CamerasService implements OnModuleInit {
   /**
    * Get telemetry and health metrics for a specific camera
    */
-  async getCameraHealth(id: string) {
+  async getCameraHealth(id: string, user?: AuthenticatedUser) {
     if (!this.isValidUUID(id)) {
       throw new BadRequestException({
         error_code: 'BAD_REQUEST',
@@ -990,6 +1109,8 @@ export class CamerasService implements OnModuleInit {
         message: `Camera with ID '${id}' not found`,
       });
     }
+
+    this.assertCameraDepartmentAccess(camera.departmentId, user);
 
     const runtimeState = this.healthPoller?.getRuntimeState(id);
     let gatewayStatus: any = null;
@@ -1043,15 +1164,17 @@ export class CamerasService implements OnModuleInit {
    * Get operational summary across registered CCTV camera estate
    * Note: This represents camera equipment telemetry and is distinct from backend API/DB health.
    */
-  async getCameraHealthSummary() {
+  async getCameraHealthSummary(user?: AuthenticatedUser) {
+    const deptId = this.resolveEffectiveDepartmentId(undefined, user);
+    const deptFilter = deptId ? { departmentId: deptId } : {};
     const [total, online, degraded, offline, connecting, error, decommissioned] = await Promise.all([
-      this.prisma.camera.count(),
-      this.prisma.camera.count({ where: { isActive: true, operationalStatus: OperationalStatus.ONLINE } }),
-      this.prisma.camera.count({ where: { isActive: true, operationalStatus: OperationalStatus.DEGRADED } }),
-      this.prisma.camera.count({ where: { isActive: true, operationalStatus: OperationalStatus.OFFLINE } }),
-      this.prisma.camera.count({ where: { isActive: true, operationalStatus: OperationalStatus.CONNECTING } }),
-      this.prisma.camera.count({ where: { isActive: true, operationalStatus: OperationalStatus.ERROR } }),
-      this.prisma.camera.count({ where: { isActive: false } }),
+      this.prisma.camera.count({ where: deptFilter }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: true, operationalStatus: OperationalStatus.ONLINE } }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: true, operationalStatus: OperationalStatus.DEGRADED } }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: true, operationalStatus: OperationalStatus.OFFLINE } }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: true, operationalStatus: OperationalStatus.CONNECTING } }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: true, operationalStatus: OperationalStatus.ERROR } }),
+      this.prisma.camera.count({ where: { ...deptFilter, isActive: false } }),
     ]);
 
     return {
@@ -1348,6 +1471,8 @@ export class CamerasService implements OnModuleInit {
         message: 'url_or_handle is required for connection testing',
       });
     }
+
+    await validateOutboundCameraUrl(url);
 
     const adapter = this.protocolRegistry.getAdapter(dto.protocol);
     return adapter.probeConnection({

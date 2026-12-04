@@ -21,6 +21,10 @@ import { useAuth } from '@/lib/auth/context';
 import { PoliceCrest } from '@/components/auth/PoliceCrest';
 import styles from './LoginPanel.module.css';
 
+const ENABLE_DEMO_PRESETS =
+  process.env.NEXT_PUBLIC_ENABLE_DEMO_PRESETS === 'true' ||
+  process.env.NODE_ENV === 'test';
+
 const DEMO_PRESETS = [
   {
     label: 'Control Room Operator',
@@ -61,8 +65,10 @@ const DEMO_PRESETS = [
 
 export function LoginForm() {
   const { login, isLoading, error, clearError } = useAuth();
-  const [email, setEmail] = useState('operator.demo@gujcamera.local');
-  const [password, setPassword] = useState('PoliceDemo@2026!');
+  const [email, setEmail] = useState(
+    ENABLE_DEMO_PRESETS ? 'operator.demo@gujcamera.local' : '',
+  );
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -119,12 +125,16 @@ export function LoginForm() {
   };
 
   const handleSelectPreset = (presetEmail: string, presetRole: string) => {
+    if (!ENABLE_DEMO_PRESETS) return;
     if (activatingTimerRef.current) {
       clearTimeout(activatingTimerRef.current);
     }
     setActivatingRole(presetRole);
     setEmail(presetEmail);
-    setPassword('PoliceDemo@2026!');
+    const configuredDemoPasscode = process.env.NEXT_PUBLIC_DEMO_PASSCODE;
+    if (configuredDemoPasscode) {
+      setPassword(configuredDemoPasscode);
+    }
     setValidationError(null);
     clearError();
 
@@ -287,7 +297,9 @@ export function LoginForm() {
 
         {/* Right Column: Form Controls */}
         <form onSubmit={handleSubmit} noValidate className={styles.formCol}>
-          {/* Step 1: Large 3D Tactical Role Selector Control */}
+          {ENABLE_DEMO_PRESETS && (
+          <>
+          {/* Step 1: Large 3D Tactical Role Selector Control (Dev/Demo Mode Only) */}
           <div className={styles.fieldGroup} ref={dropdownRef}>
             <label id="operational-role-label" className={styles.fieldLabel}>
               Operational Role
@@ -380,6 +392,8 @@ export function LoginForm() {
               })}
             </div>
           </div>
+          </>
+          )}
 
           {/* Step 2: Officer ID / Email Input */}
           <div className={styles.fieldGroup}>

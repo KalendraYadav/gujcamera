@@ -124,6 +124,8 @@ export function GisCameraMap() {
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<Map<string, any>>(new Map());
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const searchParams = useSearchParams();
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -165,8 +167,15 @@ export function GisCameraMap() {
     };
   }, []);
 
-  // Fetch cameras for a specific bounding box
+  // Fetch cameras for a specific bounding box with AbortController stale-response protection
   const loadCamerasForBounds = useCallback(async (minLong: number, minLat: number, maxLong: number, maxLat: number) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setIsLoading(true);
     setErrorMessage(null);
 
@@ -174,22 +183,125 @@ export function GisCameraMap() {
     setMapBoundsText(bbox);
 
     try {
-      const response = await camerasApi.getCameras({ bbox, limit: 100 });
+      const response = await camerasApi.getCameras({ bbox, limit: 500 }, { signal: controller.signal });
+      if (seq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setCameras(response.data);
       setTotalInViewport(response.pagination.total);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to load cameras for map bbox:', err);
       const msg = err.message || 'Camera registry unavailable. Network or authorization error.';
       setErrorMessage(msg);
       setCameras([]);
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
-  // Update HTML markers on the MapLibre map
+  // Update WebGL GeoJSON cluster layers (>50 cameras) or individual DOM markers (<=50 zoomed-in / test env)
   const updateMapMarkers = useCallback(
     (cams: Camera[], map: any) => {
+      const clusterSourceId = 'netrava-cameras-source';
+      const supportsWebGlLayers = typeof map?.addSource === 'function' && typeof map?.getSource === 'function';
+
+      if (supportsWebGlLayers && cams.length > 50) {
+        // Clear any DOM markers before rendering WebGL clustered GeoJSON layers
+        markersRef.current.forEach((marker) => marker.remove());
+        markersRef.current.clear();
+
+        const features = cams
+          .filter((c) => c.lat != null && c.long != null && !isNaN(Number(c.lat)) && !isNaN(Number(c.long)))
+          .map((camera) => ({
+            type: 'Feature',
+            geometry: {
+              type: 'Point',
+              coordinates: [Number(camera.long), Number(camera.lat)],
+            },
+            properties: {
+              id: camera.id,
+              name: camera.name,
+              status: camera.operational_status,
+            },
+          }));
+
+        const geojsonData: any = {
+          type: 'FeatureCollection',
+          features,
+        };
+
+        const existingSource = map.getSource(clusterSourceId);
+        if (existingSource && typeof existingSource.setData === 'function') {
+          existingSource.setData(geojsonData);
+        } else {
+          map.addSource(clusterSourceId, {
+            type: 'geojson',
+            data: geojsonData,
+            cluster: true,
+            clusterMaxZoom: 14,
+            clusterRadius: 50,
+          });
+          map.addLayer({
+            id: 'netrava-camera-clusters',
+            type: 'circle',
+            source: clusterSourceId,
+            filter: ['has', 'point_count'],
+            paint: {
+              'circle-color': '#2563eb',
+              'circle-radius': ['step', ['get', 'point_count'], 16, 100, 22, 500, 28],
+              'circle-stroke-width': 2,
+              'circle-stroke-color': '#93c5fd',
+            },
+          });
+          map.addLayer({
+            id: 'netrava-camera-cluster-count',
+            type: 'symbol',
+            source: clusterSourceId,
+            filter: ['has', 'point_count'],
+            layout: {
+              'text-field': ['get', 'point_count_abbreviated'],
+              'text-size': 12,
+            },
+            paint: {
+              'text-color': '#ffffff',
+            },
+          });
+          map.addLayer({
+            id: 'netrava-camera-unclustered',
+            type: 'circle',
+            source: clusterSourceId,
+            filter: ['!', ['has', 'point_count']],
+            paint: {
+              'circle-color': [
+                'match',
+                ['get', 'status'],
+                'ONLINE', '#10b981',
+                'DEGRADED', '#f59e0b',
+                'ERROR', '#ef4444',
+                '#64748b',
+              ],
+              'circle-radius': 7,
+              'circle-stroke-width': 2,
+              'circle-stroke-color': '#0f172a',
+            },
+          });
+        }
+        return;
+      }
+
+      if (supportsWebGlLayers && typeof map.getSource === 'function' && map.getSource(clusterSourceId)) {
+        try {
+          map.getSource(clusterSourceId)?.setData({ type: 'FeatureCollection', features: [] });
+        } catch {
+          // Ignore cleanup when style unloaded
+        }
+      }
+
       // Remove stale markers that are no longer in the list
       const currentIds = new Set(cams.map((c) => c.id));
       markersRef.current.forEach((marker, id) => {

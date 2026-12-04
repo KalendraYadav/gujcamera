@@ -144,6 +144,7 @@ model CameraStream {
   camera      Camera   @relation(fields: [cameraId], references: [id], onDelete: Cascade)
 
   @@index([cameraId])
+  @@index([urlOrHandle])
   @@map("camera_streams")
 }
 
@@ -215,6 +216,7 @@ model VehicleSighting {
 
   @@index([plateNormalized, ts])
   @@index([cameraId, ts])
+  @@index([ts])
   @@map("vehicle_sightings")
 }
 
@@ -256,6 +258,7 @@ model Alert {
   watchlistEntryId String          @map("watchlist_entry_id") @db.Uuid
   severity         AlertSeverity
   status           AlertStatus     @default(NEW)
+  matchType        String          @default("LIVE") @map("match_type")
   ts               DateTime        @default(now())
   acknowledgedById String?         @map("acknowledged_by_id") @db.Uuid
   resolvedById     String?         @map("resolved_by_id") @db.Uuid
@@ -267,7 +270,9 @@ model Alert {
   sighting         VehicleSighting @relation(fields: [sourceSightingId], references: [id], onDelete: Cascade)
   watchlistEntry   WatchlistEntry  @relation(fields: [watchlistEntryId], references: [id], onDelete: Cascade)
 
+  @@unique([sourceSightingId, watchlistEntryId])
   @@index([status, ts])
+  @@index([ts])
   @@map("alerts")
 }
 
@@ -310,6 +315,7 @@ model AuditLog {
   actor         User?    @relation(fields: [actorId], references: [id])
 
   @@index([resource, ts])
+  @@index([ts])
   @@map("audit_logs")
 }
 

@@ -17,7 +17,10 @@ export const camerasApi = {
    * Fetch cameras with optional PostGIS spatial bbox, status, and department filtering
    * bbox format: minLong,minLat,maxLong,maxLat
    */
-  async getCameras(query: CameraQuery = {}): Promise<CameraListResponse> {
+  async getCameras(
+    query: CameraQuery = {},
+    requestOptions: { signal?: AbortSignal } = {},
+  ): Promise<CameraListResponse> {
     const params = new URLSearchParams();
 
     if (query.bbox) params.set('bbox', query.bbox);
@@ -29,6 +32,9 @@ export const camerasApi = {
 
     const queryString = params.toString();
     const endpoint = queryString ? `/cameras?${queryString}` : '/cameras';
+    if (requestOptions?.signal) {
+      return apiClient.get<CameraListResponse>(endpoint, { signal: requestOptions.signal });
+    }
     return apiClient.get<CameraListResponse>(endpoint);
   },
 

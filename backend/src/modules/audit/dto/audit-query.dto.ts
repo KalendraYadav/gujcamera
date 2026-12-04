@@ -6,6 +6,7 @@ import {
   Max,
   IsISO8601,
   IsBoolean,
+  IsIn,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -60,6 +61,14 @@ export class AuditQueryDto {
   @IsOptional()
   @Transform(({ value }) => value === true || value === 'true')
   include_system_reads?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Filter audit records by outcome status (SUCCESS or FAILURE)',
+    enum: ['SUCCESS', 'FAILURE'],
+  })
+  @IsIn(['SUCCESS', 'FAILURE'])
+  @IsOptional()
+  status?: 'SUCCESS' | 'FAILURE';
 
   @ApiPropertyOptional({
     description: '1-indexed page number for pagination',

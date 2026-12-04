@@ -29,7 +29,11 @@ wait_for_gateway() {
 stream_channel() {
   STREAM_PATH="$1"
   FIXTURE_FILE="$2"
-  TARGET_URL="rtsp://${GATEWAY_HOST}:${GATEWAY_PORT}/${STREAM_PATH}"
+  AUTH_PREFIX=""
+  if [ -n "${MEDIAMTX_STREAM_PUBLISH_USER}" ] && [ -n "${MEDIAMTX_STREAM_PUBLISH_PASS}" ]; then
+    AUTH_PREFIX="${MEDIAMTX_STREAM_PUBLISH_USER}:${MEDIAMTX_STREAM_PUBLISH_PASS}@"
+  fi
+  TARGET_URL="rtsp://${AUTH_PREFIX}${GATEWAY_HOST}:${GATEWAY_PORT}/${STREAM_PATH}"
 
   while true; do
     if [ ! -f "${FIXTURE_FILE}" ]; then

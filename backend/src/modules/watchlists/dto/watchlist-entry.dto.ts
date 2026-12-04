@@ -157,3 +157,16 @@ export class WatchlistEntryQueryDto {
   @IsOptional()
   limit?: number = 20;
 }
+
+export class BackfillWatchlistEntryDto {
+  @ApiPropertyOptional({
+    description: 'Historical backfill lookback duration in hours (1-168)',
+    example: 24,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(168)
+  @IsOptional()
+  lookback_hours?: number;
+}
