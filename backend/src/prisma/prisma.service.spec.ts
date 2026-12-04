@@ -77,5 +77,25 @@ describe('PrismaService & Supabase PgBouncer Compatibility', () => {
       const service = new PrismaService();
       expect(service).toBeDefined();
     });
+
+    it('continues HTTP boot in degraded DB mode when initial $connect fails unless DB_FAIL_FAST_ON_BOOT=true', async () => {
+      process.env.DATABASE_URL = 'postgresql://postgres.proj:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres';
+      const service = new PrismaService();
+      jest.spyOn(service, '$connect').mockRejectedValueOnce(new Error('FATAL: (ENOTFOUND) tenant/user postgres.proj not found'));
+      jest.spyOn(service, '$disconnect').mockResolvedValue(undefined as never);
+
+      await expect(service.onModuleInit()).resolves.toBeUndefined();
+      await service.onModuleDestroy();
+    });
+
+    it('rethrows startup $connect failure when DB_FAIL_FAST_ON_BOOT=true', async () => {
+      process.env.DATABASE_URL = 'postgresql://postgres.proj:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres';
+      process.env.DB_FAIL_FAST_ON_BOOT = 'true';
+      const service = new PrismaService();
+      jest.spyOn(service, '$connect').mockRejectedValueOnce(new Error('Connection refused'));
+
+      await expect(service.onModuleInit()).rejects.toThrow('Connection refused');
+      await service.onModuleDestroy();
+    });
   });
 });

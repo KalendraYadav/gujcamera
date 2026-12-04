@@ -21,9 +21,7 @@ import { useAuth } from '@/lib/auth/context';
 import { PoliceCrest } from '@/components/auth/PoliceCrest';
 import styles from './LoginPanel.module.css';
 
-const ENABLE_DEMO_PRESETS =
-  process.env.NEXT_PUBLIC_ENABLE_DEMO_PRESETS === 'true' ||
-  process.env.NODE_ENV === 'test';
+const HIDE_DEMO_PRESETS = process.env.NEXT_PUBLIC_HIDE_DEMO_PRESETS === 'true';
 
 const DEMO_PRESETS = [
   {
@@ -66,7 +64,7 @@ const DEMO_PRESETS = [
 export function LoginForm() {
   const { login, isLoading, error, clearError } = useAuth();
   const [email, setEmail] = useState(
-    ENABLE_DEMO_PRESETS ? 'operator.demo@gujcamera.local' : '',
+    HIDE_DEMO_PRESETS ? '' : 'operator.demo@gujcamera.local',
   );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -125,7 +123,6 @@ export function LoginForm() {
   };
 
   const handleSelectPreset = (presetEmail: string, presetRole: string) => {
-    if (!ENABLE_DEMO_PRESETS) return;
     if (activatingTimerRef.current) {
       clearTimeout(activatingTimerRef.current);
     }
@@ -297,9 +294,9 @@ export function LoginForm() {
 
         {/* Right Column: Form Controls */}
         <form onSubmit={handleSubmit} noValidate className={styles.formCol}>
-          {ENABLE_DEMO_PRESETS && (
+          {!HIDE_DEMO_PRESETS && (
           <>
-          {/* Step 1: Large 3D Tactical Role Selector Control (Dev/Demo Mode Only) */}
+          {/* Step 1: Large 3D Tactical Role Selector Control */}
           <div className={styles.fieldGroup} ref={dropdownRef}>
             <label id="operational-role-label" className={styles.fieldLabel}>
               Operational Role
@@ -381,7 +378,9 @@ export function LoginForm() {
 
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div className={styles.roleOptionTitle}>{preset.label}</div>
-                      <div className={styles.roleOptionDesc}>{preset.desc}</div>
+                      <div className={styles.roleOptionDesc}>
+                        {preset.desc} · {preset.email}
+                      </div>
                     </div>
 
                     {isSelected && (

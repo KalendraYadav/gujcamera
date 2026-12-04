@@ -12,7 +12,10 @@ export function configureDatabaseUrl(rawUrl?: string): string | undefined {
     return undefined;
   }
 
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed) {
+    return undefined;
+  }
 
   try {
     const parsed = new URL(trimmed);
@@ -47,6 +50,8 @@ export function configureDatabaseUrl(rawUrl?: string): string | undefined {
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private isDestroyed = false;
 
   constructor() {
     const rawUrl = process.env.DATABASE_URL;
@@ -76,12 +81,51 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       await this.$connect();
       this.logger.log('Database connected successfully (PostgreSQL 16 + PostGIS)');
     } catch (error: any) {
-      this.logger.error(`Failed to connect to PostgreSQL database: ${error?.message || error}`);
-      throw error;
+      const errMsg = String(error?.message || error);
+      this.logger.error(`Failed to connect to PostgreSQL database: ${errMsg}`);
+      if (/tenant\/user .* not found/i.test(errMsg) || /ENOTFOUND/i.test(errMsg)) {
+        this.logger.warn(
+          'PostgreSQL/Supabase host or tenant not found. Check that DATABASE_URL points to the active project/pooler region and the database is unpaused.',
+        );
+      }
+
+      if (process.env.DB_FAIL_FAST_ON_BOOT === 'true') {
+        throw error;
+      }
+
+      this.logger.warn(
+        'Continuing HTTP server startup in DEGRADED database mode so /api/v1/health remains reachable; scheduling background reconnects.',
+      );
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(delayMs = 15000): void {
+    if (this.isDestroyed || this.reconnectTimer) {
+      return;
+    }
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.isDestroyed) return;
+      try {
+        await this.$connect();
+        this.logger.log('PostgreSQL database reconnected successfully.');
+      } catch (err: any) {
+        this.logger.warn(`PostgreSQL reconnect attempt failed: ${err?.message || err}`);
+        this.scheduleReconnect(delayMs);
+      }
+    }, delayMs);
+    if (typeof this.reconnectTimer.unref === 'function') {
+      this.reconnectTimer.unref();
     }
   }
 
   async onModuleDestroy() {
+    this.isDestroyed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     await this.$disconnect();
     this.logger.log('Database connection closed cleanly');
   }
